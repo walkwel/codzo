@@ -1,0 +1,14 @@
+/* Walkwel Assess · Royal Midnight theme.
+   The theme is split into partials; order matters (tokens → primitives → screens → breakpoints). */
+@import "./styles/tokens.css";
+@import "./styles/motion.css";
+@import "./styles/base.css";
+@import "./styles/entry.css";
+@import "./styles/admin.css";
+@import "./styles/dialogs.css";
+@import "./styles/candidate.css";
+@import "./styles/written.css";
+@import "./styles/rounds.css";
+@import "./styles/monitor.css";
+@import "./styles/workflow.css";
+@import "./styles/responsive.css";

@@ -1,0 +1,1 @@
+[{"sender":"x","receiver":"y","amount":7},{"sender":"y","receiver":"z","amount":7},{"sender":"z","receiver":"x","amount":7}]

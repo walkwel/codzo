@@ -1,0 +1,4 @@
+# Keep generated test data byte-for-byte identical on every OS.
+problems/**/tests/* -text
+# Shell scripts run inside Linux containers.
+*.sh text eol=lf

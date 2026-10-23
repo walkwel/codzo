@@ -1,0 +1,27 @@
+id: course-schedule-ii
+title: Course Schedule II
+difficulty: Medium
+category: Graphs (Topological Sort)
+tags: [depth-first-search, breadth-first-search, graph, topological-sort]
+
+function:
+  name: findOrder
+  params:
+    - {name: numCourses, type: int}
+    - {name: prerequisites, type: "int[][]"}
+  returns: "int[]"
+
+# many valid orderings exist; checker.py validates the candidate's ordering
+comparator: custom
+
+limits:
+  time_ms: 1000
+  memory_mb: 256
+
+examples:
+  - input: {numCourses: 2, prerequisites: [[1, 0]]}
+    output: [0, 1]
+  - input: {numCourses: 4, prerequisites: [[1, 0], [2, 0], [3, 1], [3, 2]]}
+    output: [0, 2, 1, 3]
+  - input: {numCourses: 1, prerequisites: []}
+    output: [0]

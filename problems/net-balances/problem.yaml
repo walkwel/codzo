@@ -1,0 +1,37 @@
+id: net-balances
+title: Net Balances
+difficulty: Medium
+category: Objects & Hash Maps
+tags: [hash-table, objects, simulation]
+
+# A custom object type: JSON objects in the tests, a class/struct in every language.
+structs:
+  Transaction:
+    - {name: sender, type: string}
+    - {name: receiver, type: string}
+    - {name: amount, type: int}
+
+function:
+  name: netBalances
+  params:
+    - {name: transactions, type: "Transaction[]"}
+  returns: "map<string,long>"
+
+comparator: exact # maps compare as dictionaries, so key order never matters
+
+limits:
+  time_ms: 1000
+  memory_mb: 256
+
+examples:
+  - input:
+      transactions:
+        - {sender: alice, receiver: bob, amount: 50}
+        - {sender: bob, receiver: carol, amount: 20}
+    output: {alice: -50, bob: 30, carol: 20}
+  - input:
+      transactions:
+        - {sender: dan, receiver: erin, amount: 10}
+        - {sender: erin, receiver: dan, amount: 10}
+    output: {}
+    explanation: Both people end with a net balance of 0, so nobody is reported.

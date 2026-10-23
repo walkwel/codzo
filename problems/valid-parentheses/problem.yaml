@@ -1,0 +1,27 @@
+id: valid-parentheses
+title: Valid Parentheses
+difficulty: Easy
+category: Stack
+tags: [string, stack]
+
+function:
+  name: isValid
+  params:
+    - {name: s, type: string}
+  returns: bool
+
+comparator: exact
+
+limits:
+  time_ms: 1000
+  memory_mb: 256
+
+examples:
+  - input: {s: "()"}
+    output: true
+  - input: {s: "()[]{}"}
+    output: true
+  - input: {s: "(]"}
+    output: false
+  - input: {s: "([)]"}
+    output: false

@@ -1,0 +1,164 @@
+/* Walkwel Assess · Royal Midnight theme.
+   Brand anchors: logo royal indigo #2B3990, favicon indigo #4D48DF, midnight navy.
+   Antique gold is the classic accent: rules, emphasis, seals and live markers. */
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 100 1000;
+  font-display: swap;
+  src: url("/assets/fonts/dm-sans-400.woff2") format("woff2");
+}
+@font-face {
+  font-family: Manrope;
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("/assets/fonts/manrope-400.woff2") format("woff2");
+}
+@font-face {
+  font-family: "DM Serif Display";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/assets/fonts/dm-serif-display-400.woff2") format("woff2");
+}
+@font-face {
+  font-family: "DM Serif Display";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/assets/fonts/dm-serif-display-400-italic.woff2") format("woff2");
+}
+
+:root {
+  /* Royal midnight */
+  --royal-950: #060a24;
+  --royal-900: #0a0f31;
+  --royal-850: #0f1645;
+  --royal-800: #141d58;
+  --royal-700: #1e2879;
+  --royal-600: #2b3990;
+  --royal-500: #3a47bd;
+  --indigo-600: #3f3ad0;
+  --indigo-500: #4d48df;
+  --indigo-400: #6c68ec;
+  --indigo-300: #9d9af6;
+  --indigo-200: #c8c6fb;
+  --indigo-100: #e6e5fe;
+  --indigo-50: #f4f3ff;
+
+  /* Classic accent */
+  --gold-700: #8a6418;
+  --gold-600: #a57a22;
+  --gold-500: #c79635;
+  --gold-400: #dcb258;
+  --gold-300: #eacb86;
+  --gold-200: #f4e2b5;
+  --gold-100: #fbf3df;
+
+  /* Cool neutrals */
+  --ink-950: #070b24;
+  --ink-900: #0d1333;
+  --ink-800: #1b2348;
+  --ink-700: #2e365e;
+  --ink-600: #464f78;
+  --ink-500: #5d668e;
+  --ink-400: #838bad;
+  --ink-300: #b1b7d0;
+  --ink-200: #d6dbea;
+  --ink-150: #e2e5f1;
+  --ink-100: #edeff7;
+  --ink-50: #f5f6fb;
+
+  /* Status */
+  --emerald-700: #07684c;
+  --emerald-600: #0a7d5c;
+  --emerald-500: #13a57a;
+  --emerald-200: #b5e9d5;
+  --emerald-100: #dcf5eb;
+  --emerald-50: #effaf5;
+  --amber-700: #8a560a;
+  --amber-600: #a66a0e;
+  --amber-500: #db9a1f;
+  --amber-200: #f6dfac;
+  --amber-100: #fcefd1;
+  --amber-50: #fff8e9;
+  --rose-700: #a2264a;
+  --rose-600: #bd3459;
+  --rose-500: #e14a70;
+  --rose-200: #f6c7d3;
+  --rose-100: #fbe1e8;
+  --rose-50: #fff2f5;
+  --sky-700: #1a5aa8;
+  --sky-500: #3b82d6;
+  --sky-100: #e1edfc;
+  --sky-50: #f1f7ff;
+
+  /* Type */
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-heading: Manrope, "DM Sans", -apple-system, "Segoe UI", sans-serif;
+  --font-display: "DM Serif Display", Georgia, "Times New Roman", serif;
+  /* Cascadia Mono is Cascadia without programming ligatures: code in the UI
+     shows the literal characters a candidate types ("<=", "->", "!="). */
+  --font-mono: "Cascadia Mono", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+
+  /* Surfaces */
+  --canvas: #f4f5fb;
+  --surface: #fff;
+  --line: #e2e5f1;
+  --line-strong: #d3d8ea;
+  --radius-xs: 6px;
+  --radius-sm: 9px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-2xl: 28px;
+
+  /* Depth */
+  --shadow-xs: 0 1px 2px rgb(13 19 51 / 6%);
+  --shadow-sm: 0 1px 2px rgb(13 19 51 / 5%), 0 3px 8px -2px rgb(13 19 51 / 7%);
+  --shadow: 0 1px 2px rgb(13 19 51 / 5%), 0 6px 18px -6px rgb(13 19 51 / 12%);
+  --shadow-md: 0 2px 4px rgb(13 19 51 / 5%), 0 14px 32px -12px rgb(13 19 51 / 20%);
+  --shadow-lg: 0 4px 10px rgb(13 19 51 / 6%), 0 28px 60px -20px rgb(13 19 51 / 34%);
+  --shadow-xl: 0 10px 24px rgb(6 10 36 / 12%), 0 48px 96px -28px rgb(6 10 36 / 46%);
+  --glow-indigo: 0 12px 28px -10px rgb(77 72 223 / 62%);
+  --glow-gold: 0 10px 26px -10px rgb(199 150 53 / 60%);
+  --ring: 0 0 0 4px rgb(77 72 223 / 18%);
+
+  /* Patterns */
+  --grid-dark: linear-gradient(rgb(200 198 251 / 6%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(200 198 251 / 6%) 1px, transparent 1px);
+  --dots-light: radial-gradient(rgb(43 57 144 / 11%) 1px, transparent 1.2px);
+  --dots-dark: radial-gradient(rgb(200 198 251 / 22%) 1px, transparent 1.2px);
+  --guilloche: repeating-radial-gradient(circle at 100% 0%, rgb(255 255 255 / 6%) 0 1px, transparent 1px 15px);
+  --guilloche-gold: repeating-radial-gradient(circle at 0% 100%, rgb(234 203 134 / 9%) 0 1px, transparent 1px 17px);
+  --royal-surface: radial-gradient(120% 90% at 92% 0%, rgb(77 72 223 / 42%) 0, transparent 52%),
+    radial-gradient(80% 70% at 0% 100%, rgb(199 150 53 / 16%) 0, transparent 55%),
+    linear-gradient(155deg, #141d58 0%, #0d1440 46%, #070b26 100%);
+  --gold-text: linear-gradient(100deg, #f6e5ba 0%, #e5bf6b 42%, #c99536 100%);
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+
+  /* Aliases kept for existing component code */
+  --purple: var(--indigo-500);
+  --purple-hover: var(--indigo-600);
+  --navy: var(--royal-850);
+  --ink: var(--ink-900);
+  --muted: var(--ink-500);
+  --green: var(--emerald-600);
+
+  color-scheme: light;
+  font-family: var(--font-sans);
+  color: var(--ink-800);
+  background: var(--canvas);
+  font-synthesis: none;
+  font-weight: 450;
+  font-size: 15px;
+  line-height: 1.55;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}

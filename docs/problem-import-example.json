@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "sum-positive-values-v1",
+  "title": "Sum Positive Values",
+  "difficulty": "Easy",
+  "category": "Arrays",
+  "tags": ["arrays", "iteration"],
+  "statement": "Return the sum of all strictly positive integers in nums. Return 0 when none are positive.\n\nConstraints: 0 <= nums.length <= 10000; -1000 <= nums[i] <= 1000.",
+  "function": {
+    "name": "sumPositive",
+    "params": [{"name": "nums", "type": "int[]"}],
+    "returns": "int"
+  },
+  "comparator": {"type": "exact"},
+  "limits": {"time_ms": 1000, "memory_mb": 256},
+  "languages": ["c", "cpp", "java", "python"],
+  "examples": [
+    {
+      "input": {"nums": [2, -1, 5, 0]},
+      "output": 7,
+      "explanation": "Only 2 and 5 are strictly positive."
+    }
+  ],
+  "hidden_tests": [
+    {"name": "empty-array", "input": {"nums": []}, "output": 0},
+    {"name": "all-nonpositive", "input": {"nums": [-5, -1, 0]}, "output": 0},
+    {"name": "single-positive", "input": {"nums": [8]}, "output": 8},
+    {"name": "duplicates", "input": {"nums": [3, 3, -3]}, "output": 6},
+    {"name": "mixed-signs", "input": {"nums": [-1000, 1000, 1, 0]}, "output": 1001}
+  ]
+}

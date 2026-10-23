@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>codzo playground</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #637083; --border: #dde2ea;
+    --accent: #2f6fde; --code-bg: #f1f3f7;
+    --ok: #1f8a4c; --ok-bg: #e5f5ec; --bad: #c4392f; --bad-bg: #fbe9e7;
+    --warn: #a86400; --warn-bg: #fdf1dc; --neutral: #5b6575; --neutral-bg: #eceff4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b; --panel: #1a1f27; --text: #e3e8f0; --muted: #94a0b3; --border: #2c3440;
+      --accent: #6d9eff; --code-bg: #222935;
+      --ok: #4cc283; --ok-bg: #173226; --bad: #f07a70; --bad-bg: #3a1f1d;
+      --warn: #f0b65a; --warn-bg: #3a2c16; --neutral: #a4aebf; --neutral-bg: #262d38;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--panel); }
+  header h1 { font-size: 16px; margin: 0; }
+  header .health { margin-left: auto; color: var(--muted); font-size: 13px; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px; padding: 16px 20px; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }
+  section { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; min-width: 0; }
+  select, button, textarea { font: inherit; color: inherit; }
+  select { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; max-width: 100%; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .meta { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--neutral-bg); color: var(--neutral); font-size: 12px; }
+  .statement { margin-top: 12px; overflow-wrap: anywhere; }
+  .statement h2 { font-size: 18px; margin: 0 0 4px; }
+  code, pre, textarea.code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 13px; }
+  code { background: var(--code-bg); padding: 1px 4px; border-radius: 4px; }
+  pre { background: var(--code-bg); padding: 10px; border-radius: 6px; overflow-x: auto; margin: 8px 0; white-space: pre; }
+  pre code { background: none; padding: 0; }
+  textarea.code { width: 100%; min-height: 340px; resize: vertical; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--code-bg); tab-size: 4; white-space: pre; }
+  textarea.custom { min-height: 70px; }
+  button { border: 1px solid var(--border); background: var(--panel); border-radius: 6px; padding: 7px 14px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .55; cursor: progress; }
+  details summary { cursor: pointer; color: var(--muted); margin: 10px 0 6px; }
+  .verdict { margin-top: 14px; padding: 10px 12px; border-radius: 6px; font-weight: 600; }
+  .v-ok { background: var(--ok-bg); color: var(--ok); }
+  .v-bad { background: var(--bad-bg); color: var(--bad); }
+  .v-warn { background: var(--warn-bg); color: var(--warn); }
+  .v-neutral { background: var(--neutral-bg); color: var(--neutral); }
+  .stats { color: var(--muted); font-size: 13px; margin: 6px 0; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td.msg { white-space: normal; color: var(--muted); min-width: 160px; }
+  td.num { font-variant-numeric: tabular-nums; text-align: right; }
+  tr.clickable { cursor: pointer; }
+  tr.detail td { white-space: normal; background: var(--code-bg); }
+  tr.detail pre { background: var(--panel); max-height: 220px; }
+  .badge { font-weight: 600; }
+  .b-ok { color: var(--ok); } .b-bad { color: var(--bad); } .b-warn { color: var(--warn); } .b-neutral { color: var(--neutral); }
+  .error { color: var(--bad); margin-top: 10px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>codzo &middot; judge playground</h1>
+  <span class="health" id="health">checking sandbox&hellip;</span>
+</header>
+<main>
+  <section>
+    <div class="row">
+      <select id="problem" aria-label="Problem"></select>
+    </div>
+    <div class="meta" id="meta"></div>
+    <div class="statement" id="statement"></div>
+  </section>
+  <section>
+    <div class="row">
+      <select id="language" aria-label="Language"></select>
+      <button id="reset" title="Replace the editor contents with the starter code">Reset to template</button>
+      <span class="meta" id="limits" style="margin:0"></span>
+    </div>
+    <p></p>
+    <textarea id="code" class="code" spellcheck="false" aria-label="Code editor"></textarea>
+    <details>
+      <summary>Custom input (JSON, judged against the reference solution)</summary>
+      <textarea id="custom" class="code custom" spellcheck="false" placeholder='{"nums": [1, 2, 3], "target": 5}'></textarea>
+    </details>
+    <div class="row">
+      <button id="run">Run examples</button>
+      <button id="submit" class="primary">Submit (all tests)</button>
+    </div>
+    <div id="result"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const state = { problems: [], problem: null };
+
+function store(key, value) {
+  try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch (e) { return null; }
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+// Tiny markdown renderer: fenced code, headings, lists, paragraphs, `code`, **bold**.
+function markdown(src) {
+  const inline = (t) => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  const out = []; const lines = src.replace(/\r/g, "").split("\n"); let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.startsWith("```")) {
+      const buf = []; i++;
+      while (i < lines.length && !lines[i].startsWith("```")) buf.push(lines[i++]);
+      i++; out.push("<pre><code>" + esc(buf.join("\n")) + "</code></pre>"); continue;
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)/);
+    if (h) { out.push(`<h${h[1].length + 2}>${inline(h[2])}</h${h[1].length + 2}>`); i++; continue; }
+    if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
+      const ordered = /^\s*\d+\./.test(line); const items = [];
+      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ""));
+      out.push(`<${ordered ? "ol" : "ul"}>` + items.map((t) => `<li>${inline(t)}</li>`).join("") + `</${ordered ? "ol" : "ul"}>`); continue;
+    }
+    if (!line.trim()) { i++; continue; }
+    const para = [];
+    while (i < lines.length && lines[i].trim() && !lines[i].startsWith("```") && !/^(#{1,4})\s/.test(lines[i]) && !/^\s*([-*]|\d+\.)\s+/.test(lines[i])) para.push(lines[i++]);
+    out.push("<p>" + inline(para.join(" ")) + "</p>");
+  }
+  return out.join("\n");
+}
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.detail ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail)) : res.statusText);
+  return body;
+}
+
+function codeKey() { return `codzo:${state.problem.id}:${$("language").value}`; }
+function loadCode(force) {
+  const p = state.problem; const lang = $("language").value;
+  const saved = force ? null : store(codeKey());
+  $("code").value = saved || p.starter_code[lang] || "";
+  const lim = p.limits[lang];
+  $("limits").textContent = lim ? `${lim.time_ms} ms · ${lim.memory_mb} MB per test` : "";
+}
+
+async function selectProblem(id) {
+  state.problem = await api(`/api/problems/${encodeURIComponent(id)}`);
+  const p = state.problem;
+  store("codzo:problem", id);
+  $("meta").innerHTML = `<span class="chip">${esc(p.difficulty)}</span> <span class="chip">${esc(p.category)}</span> · ${p.examples.length} examples + ${p.hidden_tests} hidden tests · comparator: ${esc(p.comparator)}`;
+  const sig = p.signature;
+  const sigText = `${sig.function}(${sig.params.map((x) => `${x.name}: ${x.type}`).join(", ")}) -> ${sig.returns}`;
+  const examples = p.examples.map((ex, i) => `<h4>Example ${i + 1}</h4><pre><code>Input:\n${esc(ex.input.trim())}\n\nOutput: ${esc(JSON.stringify(ex.output))}${ex.explanation ? "\n\n" + esc(ex.explanation) : ""}</code></pre>`).join("");
+  $("statement").innerHTML = `<h2>${esc(p.title)}</h2>${markdown(p.statement)}<p class="meta">Signature: <code>${esc(sigText)}</code></p>${examples}`;
+  const current = $("language").value;
+  $("language").innerHTML = p.languages.map((l) => `<option value="${l}">${esc(state.languages[l] || l)}</option>`).join("");
+  if (p.languages.includes(current)) $("language").value = current;
+  else if (p.languages.includes(store("codzo:language"))) $("language").value = store("codzo:language");
+  loadCode(false);
+  $("result").innerHTML = "";
+}
+
+const CLASS = { ACCEPTED: "ok", WRONG_ANSWER: "bad", RUNTIME_ERROR: "bad", COMPILATION_ERROR: "neutral", INTERNAL_ERROR: "neutral",
+  TIME_LIMIT_EXCEEDED: "warn", MEMORY_LIMIT_EXCEEDED: "warn", OUTPUT_LIMIT_EXCEEDED: "warn", SKIPPED: "neutral" };
+const SHORT = { ACCEPTED: "AC", WRONG_ANSWER: "WA", RUNTIME_ERROR: "RE", COMPILATION_ERROR: "CE", INTERNAL_ERROR: "IE",
+  TIME_LIMIT_EXCEEDED: "TLE", MEMORY_LIMIT_EXCEEDED: "MLE", OUTPUT_LIMIT_EXCEEDED: "OLE", SKIPPED: "SKIP" };
+
+function renderResult(r) {
+  const label = r.verdict.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
+  let html = `<div class="verdict v-${CLASS[r.verdict]}">${esc(label)}${r.message && r.verdict !== "ACCEPTED" ? " — " + esc(r.message) : ""}</div>`;
+  html += `<div class="stats">${r.passed}/${r.total} tests passed (${r.score}%) · max ${r.time_ms ?? 0} ms CPU · ${((r.memory_kb ?? 0) / 1024).toFixed(1)} MB · compile ${r.compile_time_ms ?? 0} ms · judged in ${r.judge_time_ms} ms</div>`;
+  if (r.compile_output) html += `<pre>${esc(r.compile_output)}</pre>`;
+  if (r.tests.length) {
+    html += `<div class="table-wrap"><table><thead><tr><th>#</th><th>Test</th><th>Result</th><th class="num">CPU ms</th><th class="num">MB</th><th>Details</th></tr></thead><tbody>`;
+    r.tests.forEach((t, i) => {
+      const hasDetail = t.input || t.stdout || t.stderr;
+      html += `<tr class="${hasDetail ? "clickable" : ""}" data-i="${i}"><td>${t.index}</td><td>${esc(t.name)}${t.hidden ? ' <span class="chip">hidden</span>' : ""}</td>` +
+        `<td class="badge b-${CLASS[t.verdict]}">${SHORT[t.verdict]}</td><td class="num">${t.time_ms ?? ""}</td><td class="num">${t.memory_kb != null ? (t.memory_kb / 1024).toFixed(1) : ""}</td>` +
+        `<td class="msg">${esc((t.message || "").split("\n")[0])}${hasDetail ? " ▸" : ""}</td></tr>`;
+    });
+    html += "</tbody></table></div>";
+  }
+  $("result").innerHTML = html;
+  $("result").querySelectorAll("tr.clickable").forEach((row) => row.addEventListener("click", () => {
+    const next = row.nextElementSibling;
+    if (next && next.classList.contains("detail")) { next.remove(); return; }
+    const t = r.tests[Number(row.dataset.i)];
+    const part = (name, v) => v ? `<div><strong>${name}</strong><pre>${esc(v)}</pre></div>` : "";
+    const detail = document.createElement("tr");
+    detail.className = "detail";
+    detail.innerHTML = `<td colspan="6">${part("Input", t.input)}${part("Expected", t.expected)}${part("Your output", t.actual)}${part("Stdout", t.stdout)}${part("Stderr", t.stderr)}${part("Message", t.message)}</td>`;
+    row.after(detail);
+  }));
+}
+
+async function judge(mode) {
+  const body = { problem_id: state.problem.id, language: $("language").value, code: $("code").value, mode };
+  const custom = $("custom").value.trim();
+  if (mode === "run" && custom) {
+    try { const parsed = JSON.parse(custom); body.custom_inputs = Array.isArray(parsed) ? parsed : [parsed]; }
+    catch (e) { $("result").innerHTML = `<div class="error">Custom input is not valid JSON: ${esc(e.message)}</div>`; return; }
+  }
+  for (const b of [$("run"), $("submit")]) b.disabled = true;
+  $("result").innerHTML = `<div class="verdict v-neutral">Judging&hellip;</div>`;
+  try { renderResult(await api("/api/submissions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })); }
+  catch (e) { $("result").innerHTML = `<div class="error">${esc(e.message)}</div>`; }
+  finally { for (const b of [$("run"), $("submit")]) b.disabled = false; }
+}
+
+$("code").addEventListener("keydown", (e) => {
+  if (e.key !== "Tab") return;
+  e.preventDefault();
+  const el = e.target; const s = el.selectionStart;
+  el.setRangeText("    ", s, el.selectionEnd, "end");
+});
+$("code").addEventListener("input", () => store(codeKey(), $("code").value));
+$("language").addEventListener("change", () => { store("codzo:language", $("language").value); loadCode(false); });
+$("reset").addEventListener("click", () => loadCode(true));
+$("problem").addEventListener("change", () => selectProblem($("problem").value).catch((e) => { $("statement").textContent = e.message; }));
+$("run").addEventListener("click", () => judge("run"));
+$("submit").addEventListener("click", () => judge("submit"));
+
+(async () => {
+  api("/api/health").then((h) => { $("health").textContent = `sandbox go-judge ${h.sandbox} · ${h.problems} problems`; })
+    .catch((e) => { $("health").textContent = "sandbox unreachable: " + e.message; });
+  const langs = await api("/api/languages");
+  state.languages = Object.fromEntries(langs.map((l) => [l.id, l.name]));
+  state.problems = await api("/api/problems");
+  $("problem").innerHTML = state.problems.map((p) => `<option value="${esc(p.id)}">${esc(p.title)} — ${esc(p.difficulty)} · ${esc(p.category)}</option>`).join("");
+  const last = store("codzo:problem");
+  const first = state.problems.some((p) => p.id === last) ? last : state.problems[0].id;
+  $("problem").value = first;
+  await selectProblem(first);
+})().catch((e) => { $("statement").textContent = "Failed to load: " + e.message; });
+</script>
+</body>
+</html>

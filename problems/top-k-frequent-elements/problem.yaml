@@ -1,0 +1,25 @@
+id: top-k-frequent-elements
+title: Top K Frequent Elements
+difficulty: Medium
+category: Heap / Priority Queue
+tags: [array, hash-table, heap, bucket-sort, counting]
+
+function:
+  name: topKFrequent
+  params:
+    - {name: nums, type: "int[]"}
+    - {name: k, type: int}
+  returns: "int[]"
+
+# "You may return the answer in any order."
+comparator: unordered
+
+limits:
+  time_ms: 1000
+  memory_mb: 256
+
+examples:
+  - input: {nums: [1, 1, 1, 2, 2, 3], k: 2}
+    output: [1, 2]
+  - input: {nums: [1], k: 1}
+    output: [1]

@@ -1,0 +1,33 @@
+id: number-of-islands
+title: Number of Islands
+difficulty: Medium
+category: Graphs (BFS/DFS)
+tags: [array, depth-first-search, breadth-first-search, union-find, matrix]
+
+function:
+  name: numIslands
+  params:
+    - {name: grid, type: "char[][]"}
+  returns: int
+
+comparator: exact
+
+limits:
+  time_ms: 1000
+  memory_mb: 256
+
+examples:
+  - input:
+      grid:
+        - ["1", "1", "1", "1", "0"]
+        - ["1", "1", "0", "1", "0"]
+        - ["1", "1", "0", "0", "0"]
+        - ["0", "0", "0", "0", "0"]
+    output: 1
+  - input:
+      grid:
+        - ["1", "1", "0", "0", "0"]
+        - ["1", "1", "0", "0", "0"]
+        - ["0", "0", "1", "0", "0"]
+        - ["0", "0", "0", "1", "1"]
+    output: 3

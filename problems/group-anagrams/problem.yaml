@@ -1,0 +1,26 @@
+id: group-anagrams
+title: Group Anagrams
+difficulty: Medium
+category: Strings & Hashing
+tags: [array, hash-table, string, sorting]
+
+function:
+  name: groupAnagrams
+  params:
+    - {name: strs, type: "string[]"}
+  returns: "list<list<string>>"
+
+# groups, and the words inside each group, may be returned in any order
+comparator: unordered_deep
+
+limits:
+  time_ms: 1000
+  memory_mb: 256
+
+examples:
+  - input: {strs: ["eat", "tea", "tan", "ate", "nat", "bat"]}
+    output: [["bat"], ["nat", "tan"], ["ate", "eat", "tea"]]
+  - input: {strs: [""]}
+    output: [[""]]
+  - input: {strs: ["a"]}
+    output: [["a"]]

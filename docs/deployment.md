@@ -1,0 +1,122 @@
+# Running Walkwel Assess
+
+Read [the platform plan](platform-plan.md) for the architecture, enrollment assumptions and release checklist. The existing compiler is retained; this deployment adds a database, website/API and durable judge workers.
+
+## Local development
+
+Python 3.10+ and Node 24 are required. On Windows use `npm.cmd` if PowerShell blocks `npm.ps1`.
+
+After installing the requirements below, Windows users can run `powershell -ExecutionPolicy Bypass -File scripts/start-local.ps1`. The helper builds the frontend, asks privately for an initial administrator password and serves the app at `http://127.0.0.1:8078`. Use `-SkipBuild` after an unchanged successful build or `-Port 8077` to select another free port. The default avoids replacing an existing compiler playground on port 8077. Existing administrator passwords are retained in the database.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install pytest
+Set-Location frontend
+npm.cmd ci
+npm.cmd run build
+Set-Location ..
+```
+
+Set an initial administrator password, then start the API. The password must contain at least 12 characters; do not put it in source control or paste it into shared terminal logs.
+
+```powershell
+$env:CODZO_ADMIN_USERNAME = 'admin'
+$env:CODZO_ADMIN_PASSWORD = Read-Host 'Initial administrator password'
+$env:CODZO_DATABASE_URL = 'sqlite:///./data/walkwel.db'
+$env:CODZO_COOKIE_SECURE = 'false'
+.\.venv\Scripts\python.exe -m uvicorn codzo.api:app --host 127.0.0.1 --port 8077 --timeout-keep-alive 60
+```
+
+The built application is at `http://127.0.0.1:8077`; administrator sign-in is available from its header. SQLite and an embedded worker make local development convenient. They are not the 400-candidate deployment. The API can serve enrollment, authoring and reports while go-judge is unavailable, but code evaluation requires a reachable sandbox. `/api/ready` checks database readiness; `/api/health` checks the compiler service. When candidates see *The execution service is temporarily unavailable* after **Run** or **Submit**, the sandbox is unreachable (for example, Docker Desktop is stopped): their code is saved, but nothing is compiled. Start the sandbox, confirm `/api/health` answers `ok`, then re-run the failed evaluations from the administrator's code-evaluation queue.
+
+For frontend hot reload, run `npm.cmd run dev` from `frontend` and use the Vite URL. Its `/api` proxy targets port 8077. Leave `CODZO_PUBLIC_ORIGIN` unset locally so same-origin requests work through either host.
+
+## Docker Compose
+
+Docker Desktop on Windows or Docker Engine on a Linux host must be running. The sandbox needs privileged execution to create its namespaces and cgroups.
+
+1. Copy `.env.example` to `.env`.
+2. Generate three independent secrets using `python -c "import secrets; print(secrets.token_urlsafe(32))"` and set `CODZO_DB_PASSWORD`, `CODZO_ADMIN_PASSWORD` and `CODZO_SANDBOX_TOKEN`. The database password must be URL-safe because the Compose database URL embeds it. The administrator account is created on first initialization; later changing the bootstrap environment is not a password reset.
+3. Set `CODZO_PUBLIC_ORIGIN` to the exact browser origin, including scheme and port. The sample uses `http://localhost:8077`; use that address consistently. Changing `CODZO_API_PORT` also requires updating the origin.
+4. Start and inspect services:
+
+```powershell
+docker compose up --build -d
+docker compose ps
+docker compose logs --tail 100 api worker
+```
+
+Compose waits for PostgreSQL readiness, then starts the API and finally workers. It stores application records and queue jobs in the named `platform-db` volume, and proctoring snapshots (administrator-only JPEGs) in the named `platform-media` volume mounted at `/app/data/media`. The sandbox and PostgreSQL have no host port. The API binds host loopback only; put an HTTPS reverse proxy on that host for external access. The API and worker image bundles Monaco and frontend assets so candidates do not depend on a public editor CDN.
+
+Scale workers only after measuring load:
+
+```powershell
+docker compose up -d --scale worker=2
+```
+
+Every worker still competes for the same sandbox capacity in this Compose setup. Adding workers does not create additional sandbox CPUs. Independent judge hosts require one configured sandbox endpoint per worker deployment. Keep API/DB resources separate from untrusted code execution on production infrastructure.
+
+## Production configuration and operating procedure
+
+Use dedicated Linux judge machines, HTTPS and `CODZO_COOKIE_SECURE=true`. Set `CODZO_PUBLIC_ORIGIN` to the public HTTPS origin; never allow arbitrary origins with credentials. Configure a reverse proxy with a bounded request size, request-rate limits, access logging and forwarding rules. The container trusts forwarded headers from loopback only; if your proxy runs in another container, configure Uvicorn's trusted proxy addresses explicitly and keep the API inaccessible to untrusted direct clients. Do not broadly trust forwarded headers on a public port.
+
+Use PostgreSQL, separate web and worker processes, persistent disks and monitored free space. Start a single API process for bootstrap/schema initialization before scaling processes. Schema versions 2 and 3 are additive migrations (written submissions; rounds, aptitude, proctoring and grading diagnostics); back up and stop all old API/worker processes before deploying them. Existing assessments remain code-only. There is no rolling-upgrade guarantee; subsequent incompatible changes require a reviewed migration and backup.
+
+Proctored rounds need HTTPS: browsers allow the camera, screen capture and the Keyboard Lock API (which keeps Escape inside the secure window) only on secure origins. Plain HTTP works only on `localhost`, so a campus deployment reached over a LAN address must still use HTTPS. Keep the worker service running throughout a drive; besides evaluation it runs the attempt supervisor that enforces secure-window countdowns, violation limits and lost connections. Allow request bodies of at least 8 MB on the aptitude import endpoints; all other requests stay under 1 MB. Snapshot storage grows with candidates × duration ÷ snapshot interval (each image is at most 250 KB), so size the media volume. During or after a drive, delete finished candidates' snapshots from the live monitor (one candidate from their Snapshots tab, or everyone finished at once with **Clean up snapshots**), and delete an assessment's snapshots when your retention period ends. Computers without a working webcam can still sit an assessment whose camera is set to **When available**; with **Required**, an administrator can let an individual candidate continue without one from the live monitor.
+
+For LAN camera/screen checks, `http://192.168.x.x:8078` is not a secure context:
+browsers hide `navigator.mediaDevices`, so allowing camera permissions cannot
+enable capture there. `http://localhost` and `http://127.0.0.1` are trusted
+exceptions on the computer opening the browser; those addresses refer to each
+student's own computer, not the assessment server. Serve the existing application
+through HTTPS with a certificate trusted by every candidate computer and valid
+for the hostname or IP in the assessment link. Use that exact HTTPS origin for
+`CODZO_PUBLIC_ORIGIN` and secure cookies for the HTTPS deployment. The setting
+accepts several comma-separated origins when the same server is reached two ways,
+for example an HTTPS tunnel for candidates plus `http://127.0.0.1:8078` for the
+administrator on the server itself; every origin listed is trusted. This transport
+requirement is independent of SQLite/PostgreSQL or the compiler container. The
+readiness page now explains the HTTPS requirement and leaves unavailable capture
+controls disabled, while assessments without capture requirements can still
+proceed. See [browser secure-context requirements](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia).
+
+Written/pseudocode answers are optional. Set `CODZO_OPENAI_API_KEY` and `CODZO_WRITTEN_MODEL` in API and worker environments, restart both, then enable the option on a draft assessment. Worker outbound HTTPS is required; the sandbox stays private. See [written solutions](written-solutions.md) for the rubric, human review, failure recovery, upgrade steps and provider calibration.
+
+Tune worker concurrency, sandbox parallelism and per-process run concurrency separately. Keep sandbox parallelism within physical core and memory capacity, disable swap for real rounds, and test Java/compiler peaks. A failed infrastructure job is visible in the report and must not be mistaken for a candidate's wrong answer. Watch queue age, queue depth, failed jobs, CPU pressure, database connection counts and API errors during the round.
+
+Do a campus rehearsal using the real problem bank and language mix before a hiring round. Test browser refresh, expired sessions, unexpected disconnects, final-minute submissions, a restarted worker, and a full database restore. Review source/imported expected outputs independently. An admission identifier plus assessment access code is an enrollment flow; it is not institutional identity verification. Validate candidates against your roster and share enrollment/rejoin credentials privately.
+
+## Backups and restoration
+
+Back up PostgreSQL, the problem bank and the `platform-media` snapshot volume together before and after each assessment. Reports contain personal information and candidate source code; restrict backup access and establish your retention policy.
+
+Example shell-independent backup: write the binary archive inside the container, then copy it out. This avoids PowerShell redirection corrupting a custom-format archive.
+
+```powershell
+New-Item -ItemType Directory -Path backups -Force
+docker compose exec -T database pg_dump -U walkwel -d walkwel -Fc -f /tmp/walkwel.dump
+docker compose cp database:/tmp/walkwel.dump backups/walkwel.dump
+```
+
+Rehearse restoration into a **separate empty database** while workers are stopped; verify attempt counts, reports and a resumed candidate before using the restored service. Do not run destructive restore flags against a live assessment database. Preserve the `problems` directory and application release with the dump. A named Docker volume is persistence, not a backup. Avoid `docker compose down -v` because it deletes the assessment database volume.
+
+## Verification and capacity measurements
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -m 'not sandbox' -q
+Set-Location frontend
+npm.cmd run build
+npm.cmd test:e2e
+Set-Location ..
+```
+
+Platform integration tests use a deterministic fake judge to validate authentication, isolation, deadlines, job persistence and scoring independently of compiler availability. They do **not** replace sandbox end-to-end checks. Existing real compiler tests use the `sandbox` pytest marker and a reachable go-judge URL; the production Compose sandbox is deliberately private. You can run compiler self-tests inside the API container:
+
+```powershell
+docker compose exec api python -m codzo selftest
+```
+
+Run the load harness only against your authorized deployment, using a dedicated rehearsal assessment whose enrollment capacity permits the test. See `python scripts/load_test.py --help`. The harness creates real candidate enrollments and, if explicitly enabled, real queued judge jobs. It reports HTTP latencies separately from completed evaluation latency. Increasing HTTP concurrency is not evidence of enough CPU to judge 400 synchronized final submissions.
+
+Primary references for the queue/deployment behavior: [PostgreSQL row locking and queue consumers](https://www.postgresql.org/docs/18/sql-select.html), [Compose health-dependent startup](https://docs.docker.com/compose/how-tos/startup-order/) and [internal networks](https://docs.docker.com/reference/compose-file/networks/).

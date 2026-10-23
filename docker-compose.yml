@@ -1,0 +1,119 @@
+name: codzo
+
+x-platform-environment: &platform-environment
+  CODZO_DATABASE_URL: postgresql+psycopg://walkwel:${CODZO_DB_PASSWORD:?Set CODZO_DB_PASSWORD in .env}@database:5432/walkwel
+  CODZO_ADMIN_USERNAME: ${CODZO_ADMIN_USERNAME:-admin}
+  CODZO_ADMIN_PASSWORD: ${CODZO_ADMIN_PASSWORD:?Set CODZO_ADMIN_PASSWORD in .env}
+  CODZO_COOKIE_SECURE: ${CODZO_COOKIE_SECURE:-false}
+  CODZO_PUBLIC_ORIGIN: ${CODZO_PUBLIC_ORIGIN:-http://localhost:8077}
+  CODZO_SESSION_HOURS: ${CODZO_SESSION_HOURS:-12}
+  CODZO_SANDBOX_URL: http://sandbox:5050
+  CODZO_SANDBOX_TOKEN: ${CODZO_SANDBOX_TOKEN:?Set CODZO_SANDBOX_TOKEN in .env}
+  CODZO_PROBLEMS_DIR: /app/problems
+  CODZO_SANDBOX_PROBLEMS_DIR: /problems
+  CODZO_MAX_PARALLEL_RUNS: ${CODZO_MAX_PARALLEL_RUNS:-4}
+  CODZO_JOB_LEASE_SECONDS: ${CODZO_JOB_LEASE_SECONDS:-90}
+  CODZO_OPENAI_API_KEY: ${CODZO_OPENAI_API_KEY:-}
+  CODZO_WRITTEN_MODEL: ${CODZO_WRITTEN_MODEL:-}
+  CODZO_WRITTEN_WORKER_CONCURRENCY: ${CODZO_WRITTEN_WORKER_CONCURRENCY:-8}
+  CODZO_WRITTEN_TIMEOUT_SECONDS: ${CODZO_WRITTEN_TIMEOUT_SECONDS:-90}
+  CODZO_WRITTEN_MAX_OUTPUT_TOKENS: ${CODZO_WRITTEN_MAX_OUTPUT_TOKENS:-6000}
+  CODZO_WRITTEN_REASONING_EFFORT: ${CODZO_WRITTEN_REASONING_EFFORT:-}
+  CODZO_WRITTEN_MAX_ATTEMPTS: ${CODZO_WRITTEN_MAX_ATTEMPTS:-5}
+  CODZO_WRITTEN_GRADE_DELAY_SECONDS: ${CODZO_WRITTEN_GRADE_DELAY_SECONDS:-90}
+  CODZO_WRITTEN_TEMPERATURE: ${CODZO_WRITTEN_TEMPERATURE:-}
+
+services:
+  database:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: walkwel
+      POSTGRES_USER: walkwel
+      POSTGRES_PASSWORD: ${CODZO_DB_PASSWORD:?Set CODZO_DB_PASSWORD in .env}
+    volumes:
+      - platform-db:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U walkwel -d walkwel']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [database]
+    restart: unless-stopped
+
+  # Privileged executor: keep private; use a dedicated judge host in production.
+  sandbox:
+    build: ./sandbox
+    image: codzo/sandbox:latest
+    privileged: true
+    shm_size: 1gb
+    command:
+      - -parallelism=${CODZO_SANDBOX_PARALLELISM:-4}
+      - -file-timeout=30m
+      - -src-prefix=/problems
+      - -auth-token=${CODZO_SANDBOX_TOKEN:?Set CODZO_SANDBOX_TOKEN in .env}
+    volumes:
+      - ./problems:/problems:ro
+    networks: [judge]
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    image: codzo/api:latest
+    depends_on:
+      database:
+        condition: service_healthy
+      sandbox:
+        condition: service_started
+    environment:
+      <<: *platform-environment
+      CODZO_WORKER_ENABLED: 'false'
+      CODZO_MEDIA_DIR: /app/data/media
+    volumes:
+      - ./problems:/app/problems:ro
+      # Proctoring snapshots (admin-only); keep on a persistent, backed-up volume.
+      - platform-media:/app/data/media
+    ports:
+      - '127.0.0.1:${CODZO_API_PORT:-8077}:8000'
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 6
+    networks: [web, database, judge]
+    restart: unless-stopped
+
+  worker:
+    image: codzo/api:latest
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    command: [python, -m, codzo.platform.worker]
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      <<: *platform-environment
+      CODZO_WORKER_ENABLED: 'false'
+      CODZO_WORKER_CONCURRENCY: ${CODZO_WORKER_CONCURRENCY:-2}
+    volumes:
+      - ./problems:/app/problems:ro
+    networks: [database, judge, grading]
+    restart: unless-stopped
+    stop_grace_period: 60s
+
+volumes:
+  platform-db:
+  platform-media:
+
+networks:
+  web:
+  database:
+    internal: true
+  judge:
+    internal: true
+  # Only trusted platform workers need outbound HTTPS for written grading.
+  # The code execution sandbox stays on the internal judge network.
+  grading:

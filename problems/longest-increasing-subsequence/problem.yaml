@@ -1,0 +1,26 @@
+id: longest-increasing-subsequence
+title: Longest Increasing Subsequence
+difficulty: Medium
+category: Dynamic Programming
+tags: [array, binary-search, dynamic-programming]
+
+function:
+  name: lengthOfLIS
+  params:
+    - {name: nums, type: "int[]"}
+  returns: int
+
+comparator: exact
+
+limits:
+  time_ms: 1000
+  memory_mb: 256
+
+examples:
+  - input: {nums: [10, 9, 2, 5, 3, 7, 101, 18]}
+    output: 4
+    explanation: The longest increasing subsequence is [2,3,7,101], therefore the length is 4.
+  - input: {nums: [0, 1, 0, 3, 2, 3]}
+    output: 4
+  - input: {nums: [7, 7, 7, 7, 7, 7, 7]}
+    output: 1

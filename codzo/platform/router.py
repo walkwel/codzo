@@ -1,0 +1,1537 @@
+"""Candidate and administration APIs for Walkwel assessments."""
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import math
+import os
+import secrets
+from datetime import datetime
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import and_, delete, func, or_, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import load_only
+
+from .. import codegen
+from ..languages import LANGUAGES
+from ..problems import Problem
+from . import attempts as lifecycle
+from .attempts import activate_written, candidate_status  # re-exported for workers and tests
+from .database import (Admin, AptitudeQuestion, AptitudeSnapshot, Assessment, Audit, CameraExemption, Candidate, Draft,
+                       ImportedProblem, IntegrityEvent, LoginSession, Presence, ProblemSnapshot, ResponseChoice, Submission, now)
+from .security import (COOKIE, hash_password, identity, require_admin, require_candidate, require_safe_exam_browser, set_session,
+                       throttle, verify_password)
+
+router = APIRouter(prefix="/api/platform")
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class AdminLogin(StrictModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class Join(StrictModel):
+    join_code: str = Field(min_length=3, max_length=32)
+    roll_number: str = Field(min_length=1, max_length=80)
+    name: str = Field(min_length=2, max_length=120)
+    course: str = Field(min_length=1, max_length=120)
+    pin: str = Field(min_length=6, max_length=128)
+
+
+class Assignment(StrictModel):
+    problem_id: str = Field(min_length=1, max_length=100)
+    points: float = Field(gt=0, le=1000, allow_inf_nan=False)
+    written_guidance: str = Field(default="", max_length=4000)
+
+
+class AptitudeEntry(StrictModel):
+    question_id: str = Field(min_length=1, max_length=32)
+    marks: float = Field(default=1, gt=0, le=100, allow_inf_nan=False)
+
+
+def _unique_aptitude(entries):
+    ids = [e.question_id for e in entries]
+    if len(ids) != len(set(ids)):
+        raise ValueError("An aptitude question can appear only once in a set")
+
+
+class TestSet(StrictModel):
+    name: str = Field(min_length=1, max_length=64)
+    problems: list[Assignment] = Field(default_factory=list, max_length=30)
+    aptitude: list[AptitudeEntry] = Field(default_factory=list, max_length=200)
+
+    @model_validator(mode="after")
+    def unique_problems(self):
+        ids = [p.problem_id for p in self.problems]
+        if len(ids) != len(set(ids)):
+            raise ValueError("A problem can appear only once in a set")
+        _unique_aptitude(self.aptitude)
+        return self
+
+
+class AptitudeRound(StrictModel):
+    enabled: bool = False
+    title: str = Field(default="Aptitude & reasoning", min_length=1, max_length=60)
+    duration_minutes: int = Field(default=30, ge=5, le=240)
+    shuffle_questions: bool = True
+    shuffle_options: bool = True
+    negative_marking: float = Field(default=0, ge=0, le=1, allow_inf_nan=False)
+    same_for_all_sets: bool = False
+    questions: list[AptitudeEntry] = Field(default_factory=list, max_length=200)
+
+    @model_validator(mode="after")
+    def unique_questions(self):
+        _unique_aptitude(self.questions)
+        return self
+
+
+class CodingRound(StrictModel):
+    enabled: bool = True
+    title: str = Field(default="Coding", min_length=1, max_length=60)
+    duration_minutes: int = Field(default=60, ge=5, le=480)
+
+
+class Rounds(StrictModel):
+    aptitude: AptitudeRound = Field(default_factory=AptitudeRound)
+    coding: CodingRound = Field(default_factory=CodingRound)
+
+    @model_validator(mode="after")
+    def one_round(self):
+        if not (self.aptitude.enabled or self.coding.enabled):
+            raise ValueError("Enable at least one round")
+        return self
+
+
+class Proctoring(StrictModel):
+    lockdown: bool = True
+    grace_seconds: int = Field(default=15, ge=5, le=120)
+    max_violations: int = Field(default=3, ge=0, le=50)
+    # "optional": photos when the computer has a working camera; candidates without
+    # one confirm it on the ready page and continue (recorded for administrators).
+    camera: Literal["off", "optional", "required"] = "required"
+    screen: Literal["off", "required"] = "off"
+    snapshot_interval_seconds: int = Field(default=60, ge=15, le=600)
+    block_clipboard: bool = True
+    single_monitor: bool = True
+    chromium_only: bool = False
+    reconnect_grace_seconds: int = Field(default=180, ge=30, le=3600)
+    single_session: bool = True
+    watermark: bool = True
+    seb_config_key: str = Field(default="", pattern=r"^([0-9a-fA-F]{64})?$")
+
+
+class ReadyPage(StrictModel):
+    headline: str = Field(default="", max_length=140)
+    intro: str = Field(default="", max_length=6000)
+    dos: list[str] = Field(default_factory=list, max_length=20)
+    donts: list[str] = Field(default_factory=list, max_length=20)
+    declaration: str = Field(default="", max_length=1200)
+
+    @field_validator("dos", "donts")
+    @classmethod
+    def short_items(cls, value):
+        items = [v.strip() for v in value if v.strip()]
+        if any(len(v) > 300 for v in items):
+            raise ValueError("Keep each instruction under 300 characters")
+        return items
+
+
+class AssessmentBody(StrictModel):
+    title: str = Field(min_length=3, max_length=160)
+    description: str = Field(default="", max_length=5000)
+    instructions: str = Field(default="", max_length=15000)
+    allow_written: bool = False
+    duration_minutes: int = Field(default=90, ge=5, le=600)
+    join_code: str | None = Field(default=None, min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+    starts_at: float | None = Field(default=None, allow_inf_nan=False)
+    ends_at: float | None = Field(default=None, allow_inf_nan=False)
+    sets: list[TestSet] = Field(default_factory=list, max_length=12)
+    revision: int | None = Field(default=None, ge=1)
+    # Omitted by older clients: the original single coding round without a ready page.
+    rounds: Rounds | None = None
+    proctoring: Proctoring | None = None
+    ready_page: ReadyPage | None = None
+
+    @field_validator("starts_at", "ends_at", mode="before")
+    @classmethod
+    def parse_date(cls, value):
+        if isinstance(value, str) and value:
+            try:
+                return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                pass
+        return value
+
+    @model_validator(mode="after")
+    def valid_schedule(self):
+        if self.starts_at and self.ends_at and self.ends_at <= self.starts_at:
+            raise ValueError("Closing time must be after opening time")
+        names = [s.name.casefold() for s in self.sets]
+        if len(names) != len(set(names)):
+            raise ValueError("Set names must be unique")
+        if self.rounds:
+            for key in ("aptitude", "coding"):
+                config = getattr(self.rounds, key)
+                if config.enabled and config.duration_minutes > self.duration_minutes:
+                    raise ValueError(f"The {config.title} round cannot be longer than the overall duration")
+            if self.allow_written and not self.rounds.coding.enabled:
+                raise ValueError("Written approaches need the coding round")
+        elif self.duration_minutes > 480:
+            raise ValueError("duration_minutes must be at most 480")
+        return self
+
+
+class DraftBody(StrictModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+    language: Literal["c", "cpp", "java", "python", "written"]
+    code: str = Field(max_length=64000)
+    revision: int | None = Field(default=None, ge=0)
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def preserve_code(cls, value):
+        return value
+
+
+class SubmitBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    problem_id: str = Field(min_length=1, max_length=100)
+    language: Literal["c", "cpp", "java", "python"]
+    code: str = Field(min_length=1, max_length=64000)
+    mode: Literal["run", "submit"] = "submit"
+    idempotency_key: str = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class WrittenSubmitBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    problem_id: str = Field(min_length=1, max_length=100)
+    text: str = Field(min_length=1, max_length=20000)
+    idempotency_key: str = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+
+    @field_validator("text")
+    @classmethod
+    def nonblank(cls, value):
+        if not value.strip():
+            raise ValueError("Write an approach before submitting")
+        return value
+
+
+class WrittenReviewBody(StrictModel):
+    score: float = Field(ge=0, le=100, allow_inf_nan=False)
+    reason: str = Field(min_length=5, max_length=4000)
+
+
+def written_configured(request_or_app, policy=None) -> bool:
+    app = getattr(request_or_app, "app", request_or_app)
+    grader = getattr(app.state, "written_grader", None)
+    if not grader:
+        return False
+    return bool(grader.configured(policy=policy))
+
+
+class EventBody(StrictModel):
+    kind: Literal["visibility_hidden", "visibility_visible", "fullscreen_exit", "paste", "connection_restored"]
+    detail: str = Field(default="", max_length=500)
+
+
+class ResetPinBody(StrictModel):
+    pin: str = Field(min_length=6, max_length=128)
+
+
+class ExtendBody(StrictModel):
+    minutes: int = Field(ge=1, le=240)
+    reason: str = Field(min_length=5, max_length=500)
+
+
+class ReviewBody(StrictModel):
+    decision: Literal["pending", "shortlisted", "rejected"]
+    note: str = Field(default="", max_length=4000)
+
+
+def summary(p: Problem) -> dict:
+    return {"id": p.id, "title": p.title, "difficulty": p.difficulty, "category": p.category, "tags": p.tags,
+            "languages": p.languages, "examples": len(p.examples), "hidden_tests": len(p.hidden)}
+
+
+def problem_detail(p: Problem) -> dict:
+    sig = p.signature
+    return {**summary(p), "statement": p.statement,
+            "signature": {"function": sig.function, "params": [{"name": v.name, "type": str(v.type)} for v in sig.params],
+                          "returns": str(sig.returns), "output_param": sig.output_param,
+                          "structs": {n: [{"name": f.name, "type": str(f.type)} for f in s.fields] for n, s in sig.structs.items()}},
+            "comparator": p.comparator.type,
+            "limits": {lang: dict(zip(("time_ms", "memory_mb"), p.limits.for_language(LANGUAGES[lang]))) for lang in p.languages},
+            "examples": [{"name": e.name, "input": e.read_input(), "output": e.expected(), "explanation": e.explanation} for e in p.examples],
+            "starter_code": p.starter_code(), "unsupported_languages": p.unsupported}
+
+
+def get_bank_problem(request, db, problem_id: str) -> Problem:
+    if problem_id in request.app.state.store:
+        return request.app.state.store.get(problem_id)
+    imported = db.get(ImportedProblem, problem_id)
+    if imported:
+        from ..platform_import import problem_from_pack
+        return problem_from_pack(imported.payload)
+    raise HTTPException(404, f"Problem {problem_id!r} was not found")
+
+
+def get_snapshot_problem(request, assessment: Assessment, problem_id: str) -> Problem:
+    key = (assessment.id, problem_id)
+    cache = request.app.state.snapshot_cache
+    if key in cache:
+        return cache[key]
+    with request.app.state.platform.sessions() as db:
+        snapshot = db.scalar(select(ProblemSnapshot).where(ProblemSnapshot.assessment_id == assessment.id, ProblemSnapshot.problem_id == problem_id))
+        payload = snapshot.payload if snapshot else None
+    if not payload:
+        raise HTTPException(409, "Published problem snapshot is unavailable. Contact the administrator.")
+    from ..platform_import import problem_from_snapshot
+    source = request.app.state.store.get(problem_id) if problem_id in request.app.state.store else None
+    problem = problem_from_snapshot(payload, source_problem=source)
+    if len(cache) >= 64:
+        cache.pop(next(iter(cache)), None)
+    cache[key] = problem
+    return problem
+
+
+def coding_enabled(assessment: Assessment) -> bool:
+    return lifecycle.has_round(assessment, "coding")
+
+
+def aptitude_total(assessment: Assessment, set_name: str | None = None) -> float:
+    from .aptitude import aptitude_config, aptitude_entries
+    if not aptitude_config(assessment).get("enabled"):
+        return 0.0
+    name = set_name or (assessment.sets[0]["name"] if assessment.sets else "")
+    return round(sum(float(e.get("marks") or 1) for e in aptitude_entries(assessment, name)), 2)
+
+
+def assessment_dict(db, assessment: Assessment) -> dict:
+    coding = coding_enabled(assessment)
+    totals = [(sum(p["points"] for p in s["problems"]) if coding else 0) + aptitude_total(assessment, s["name"]) for s in assessment.sets]
+    rounds = assessment.rounds or {}
+    return {"id": assessment.id, "title": assessment.title, "description": assessment.description,
+            "instructions": assessment.instructions, "join_code": assessment.join_code, "allow_written": assessment.allow_written, "written_policy": assessment.written_policy,
+            "duration_minutes": assessment.duration_minutes, "starts_at": assessment.starts_at, "ends_at": assessment.ends_at,
+            "status": assessment.status, "sets": assessment.sets, "revision": assessment.revision, "created_at": assessment.created_at,
+            "rounds": rounds, "proctoring": assessment.proctoring or {}, "ready_page": assessment.ready_page or {},
+            "round_plan": [{"key": r["key"], "title": r["title"], "duration_minutes": r["duration"] // 60} for r in lifecycle.round_plan(assessment)],
+            "candidate_count": db.scalar(select(func.count()).select_from(Candidate).where(Candidate.assessment_id == assessment.id)),
+            "total_points": round(max(totals, default=0), 2)}
+
+
+def assigned(assessment: Assessment, candidate: Candidate) -> dict:
+    for test_set in assessment.sets:
+        if test_set["name"] == candidate.set_name:
+            return test_set
+    raise HTTPException(409, "Assigned question set is unavailable. Contact the administrator.")
+
+
+def candidate_context(db, candidate_id: str, *, writable=False, lock=False):
+    assessment = None
+    if lock:
+        if db.bind.dialect.name == "sqlite":
+            # Callers may have already acquired the SQLite write lock. The DBAPI
+            # state distinguishes that from SQLAlchemy's implicit transaction.
+            if not db.connection().connection.driver_connection.in_transaction:
+                db.execute(text("BEGIN IMMEDIATE"))
+        assessment_id = db.scalar(select(Candidate.assessment_id).where(Candidate.id == candidate_id))
+        if assessment_id:
+            # Shared assessment locks permit candidates to save concurrently but
+            # fence close/archive transitions until admitted work is committed.
+            # Always lock Assessment before Candidate, as enrollment does.
+            assessment = db.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update(read=True))
+    query = select(Candidate).where(Candidate.id == candidate_id)
+    candidate = db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
+    if not candidate:
+        raise HTTPException(401, "Candidate session is no longer available")
+    assessment = assessment or db.get(Assessment, candidate.assessment_id)
+    if not assessment:
+        raise HTTPException(404, "Assessment was not found")
+    if writable:
+        status = candidate_status(candidate, assessment)
+        if status == "ready":
+            raise HTTPException(409, "Start your assessment from the ready page first.")
+        if status != "in_progress":
+            raise HTTPException(409, "This assessment attempt is finished. Your saved work is retained.")
+    return candidate, assessment
+
+
+def ensure_problem(assessment, candidate, problem_id):
+    entry = next((p for p in assigned(assessment, candidate)["problems"] if p["problem_id"] == problem_id), None)
+    if not entry:
+        raise HTTPException(404, "This problem is not part of your assigned set")
+    return entry
+
+
+def best_score_query():
+    # Aggregate inside SQL without loading source code or test-result JSON into reports.
+    return select(Submission.candidate_id, Submission.problem_id, func.max(Submission.result["score"].as_float())).where(
+        Submission.kind == "code", Submission.mode == "submit", Submission.status == "completed", Submission.result["verdict"].as_string() != "INTERNAL_ERROR"
+    ).group_by(Submission.candidate_id, Submission.problem_id)
+
+
+def bounded_score(value):
+    try:
+        value = float(value or 0)
+        return min(100, max(0, value)) if math.isfinite(value) else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def response_states(db, ids):
+    """Batch score projections: one counted response per problem, its latest submission."""
+    states = {cid: {"best": {}, "modes": {}, "written": {}, "code": {}} for cid in ids}
+    if not ids:
+        return states
+    for cid, pid, mark in db.execute(best_score_query().where(Submission.candidate_id.in_(ids))):
+        states[cid]["best"][pid] = bounded_score(mark)
+    # Legacy attempts predate response choices. Their original best-code rule is
+    # preserved, including pending or failed code responses in mode summaries.
+    # With a choice, the selected (latest) submission alone counts, below.
+    code_verdicts, code_marks = {}, {}
+    for cid, pid, sid, status, verdict, mark in db.execute(select(Submission.candidate_id, Submission.problem_id, Submission.id,
+            Submission.status, Submission.result["verdict"].as_string(), Submission.result["score"].as_float())
+            .where(Submission.candidate_id.in_(ids), Submission.kind == "code", Submission.mode == "submit")
+            .order_by(Submission.created_at.desc(), Submission.id.desc())):
+        states[cid]["modes"].setdefault(pid, {"kind": "code", "submission_id": None, "status": None})
+        projection = states[cid]["code"].setdefault(pid, {"pending": 0, "latest_status": status, "latest_verdict": verdict})
+        projection["pending"] += status in {"queued", "running"}
+        code_verdicts[sid] = verdict
+        code_marks[sid] = bounded_score(mark) if status == "completed" and verdict != "INTERNAL_ERROR" else 0
+    choices = db.scalars(select(ResponseChoice).where(ResponseChoice.candidate_id.in_(ids))).all()
+    selected = {c.submission_id for c in choices}
+    statuses = dict(db.execute(select(Submission.id, Submission.status).where(Submission.id.in_(selected))).all()) if selected else {}
+    rows = {s.id: s for s in db.scalars(select(Submission).where(Submission.id.in_(selected), Submission.kind == "written")
+                                      .options(load_only(Submission.id, Submission.status, Submission.result)))} if selected else {}
+    for choice in choices:
+        state = states[choice.candidate_id]
+        row = rows.get(choice.submission_id)
+        state["modes"][choice.problem_id] = {"kind": choice.kind, "submission_id": choice.submission_id,
+                                                 "status": statuses.get(choice.submission_id, "failed")}
+        if choice.kind == "code":
+            status = statuses.get(choice.submission_id, "failed")
+            state["code"][choice.problem_id] = {"pending": int(status in {"queued", "running"}), "latest_status": status,
+                                                "latest_verdict": code_verdicts.get(choice.submission_id)}
+            state["best"][choice.problem_id] = code_marks.get(choice.submission_id, 0)
+        if choice.kind == "written":
+            state["written"][choice.problem_id] = row
+            result = (row.result or {}) if row else {}
+            state["best"][choice.problem_id] = bounded_score(result.get("effective_score", result.get("score"))) if row and row.status == "completed" else 0
+    return states
+
+
+def coding_entries(assessment, candidate):
+    return assigned(assessment, candidate)["problems"] if coding_enabled(assessment) else []
+
+
+def scores(db, candidate, assessment, best=None):
+    if best is None:
+        best = response_states(db, [candidate.id])[candidate.id]["best"]
+    entries = coding_entries(assessment, candidate)
+    maximum = sum(p["points"] for p in entries)
+    score = round(sum(p["points"] * best.get(p["problem_id"], 0) / 100 for p in entries), 2)
+    return score, maximum, best
+
+
+def submission_dict(submission, *, include_code=False, selected=None, mask_written=False):
+    value = {key: getattr(submission, key) for key in ("id", "problem_id", "kind", "language", "mode", "status", "result", "error", "created_at", "completed_at")}
+    value["is_selected"] = selected
+    value["is_superseded"] = submission.status == "superseded" or (submission.kind == "written" and selected is False)
+    if submission.kind == "written" and submission.result and not include_code:
+        # Provider identifiers, grading guidance, audit notes and internal flags
+        # belong to the administrator. Candidate feedback is deliberately small.
+        value["result"] = {k: v for k, v in submission.result.items() if k in {"kind", "verdict", "score", "effective_score"}}
+    if submission.kind == "written" and mask_written and submission.status != "superseded":
+        # Written answers can be graded while the test continues; the candidate
+        # must not see (and iterate against) a grade before finishing.
+        value.update(status="awaiting_finish", result=None, error=None, completed_at=None)
+    if include_code:
+        value["code"] = submission.code
+        value["diagnostic"] = submission.diagnostic
+    return value
+
+
+def draft_dict(draft):
+    return {key: getattr(draft, key) for key in ("problem_id", "language", "code", "revision", "updated_at")}
+
+
+def grading_summary(state):
+    rows = state["written"].values()
+    pending = sum(row is not None and row.status in {"awaiting_finish", "queued", "running"} for row in rows)
+    failed = sum(row is None or row.status in {"failed", "blocked_config"} for row in rows)
+    review_pending = sum(row is not None and row.status == "completed" and not (row.result or {}).get("manual_review") for row in rows)
+    active_code = [state["code"].get(pid, {}) for pid, mode in state["modes"].items() if mode["kind"] == "code"]
+    code_pending = sum(projection.get("pending", 0) for projection in active_code)
+    code_failed = sum(projection.get("latest_status") == "failed" or projection.get("latest_status") == "completed" and
+                      projection.get("latest_verdict") == "INTERNAL_ERROR" for projection in active_code)
+    return {"written_pending": pending, "written_failed": failed, "written_review_pending": review_pending,
+            "code_pending": code_pending, "code_failed": code_failed,
+            "grade_status": "needs_attention" if failed or review_pending or code_failed else "pending" if pending or code_pending else "complete",
+            "score_provisional": bool(pending or failed or review_pending or code_pending or code_failed)}
+
+
+def report_dict(db, candidate, assessment, best=None, event_count=None, state=None, aptitude=None, flags=None):
+    state = state or response_states(db, [candidate.id])[candidate.id]
+    best = state["best"] if best is None else best
+    coding_score, coding_max, best = scores(db, candidate, assessment, best)
+    modes = state["modes"]
+    kinds = {v["kind"] for v in modes.values()}
+    written_score = round(sum(p["points"] * best.get(p["problem_id"], 0) / 100 for p in coding_entries(assessment, candidate) if modes.get(p["problem_id"], {}).get("kind") == "written"), 2)
+    if aptitude is None and lifecycle.has_round(assessment, "aptitude"):
+        from .aptitude import batch_scores
+        aptitude = batch_scores(db, [candidate], {assessment.id: assessment}).get(candidate.id)
+    aptitude = aptitude or {}
+    score = round(coding_score + aptitude.get("score", 0), 2)
+    maximum = round(coding_max + aptitude.get("max", 0), 2)
+    view = lifecycle.state_view(candidate, assessment)
+    return {"id": candidate.id, "name": candidate.name, "roll_number": candidate.roll_number, "course": candidate.course,
+            "assessment_id": assessment.id, "assessment_title": assessment.title, "set_name": candidate.set_name,
+            "status": candidate_status(candidate, assessment), "started_at": candidate.started_at, "deadline": candidate.deadline,
+            "joined_at": candidate.joined_at, "finish_reason": candidate.finish_reason,
+            "finalized_at": candidate.finalized_at, "score": score, "max_score": maximum,
+            "review_decision": candidate.review_decision, "review_note": candidate.review_note,
+            "percentage": round(score * 100 / maximum, 2) if maximum else 0, "problem_scores": best,
+            "coding_score": coding_score, "coding_max": coding_max,
+            "code_score": round(coding_score - written_score, 2), "written_score": written_score,
+            "aptitude_score": aptitude.get("score"), "aptitude_max": aptitude.get("max"),
+            "aptitude_answered": aptitude.get("answered"), "aptitude_correct": aptitude.get("correct"),
+            "aptitude_wrong": aptitude.get("wrong"), "aptitude_questions": aptitude.get("questions"),
+            "aptitude_sections": aptitude.get("sections"),
+            "rounds": [r["key"] for r in lifecycle.round_plan(assessment)] or ["coding"],
+            "phase": view["phase"] if view else None, "current_round": view["round"] if view else None,
+            "resuming": bool(view and view["resuming"]),
+            "violations": view["violations"] if view else 0,
+            "answer_mode": "mixed" if len(kinds) > 1 else next(iter(kinds), "none"), "answer_modes": modes,
+            **grading_summary(state),
+            "high_severity_events": (flags or {}).get(candidate.id, 0),
+            "integrity_events": event_count if event_count is not None else db.scalar(select(func.count()).select_from(IntegrityEvent).where(IntegrityEvent.candidate_id == candidate.id))}
+
+
+def batch_reports(db, candidates, assessments):
+    ids = [c.id for c in candidates]
+    if not ids:
+        return []
+    from .aptitude import batch_scores
+    states = response_states(db, ids)
+    counts = dict(db.execute(select(IntegrityEvent.candidate_id, func.count()).where(IntegrityEvent.candidate_id.in_(ids)).group_by(IntegrityEvent.candidate_id)).all())
+    flags = dict(db.execute(select(IntegrityEvent.candidate_id, func.count()).where(IntegrityEvent.candidate_id.in_(ids), IntegrityEvent.severity == "high")
+                            .group_by(IntegrityEvent.candidate_id)).all())
+    aptitude = batch_scores(db, candidates, assessments)
+    return [report_dict(db, c, assessments[c.assessment_id], states[c.id]["best"], counts.get(c.id, 0), state=states[c.id],
+                        aptitude=aptitude.get(c.id) or {}, flags=flags) for c in candidates]
+
+
+DEFAULT_READY_PAGE = {
+    "headline": "Before you begin",
+    "intro": "Read these instructions carefully. Your timer starts only when you press **Start assessment**.",
+    "dos": ["Use a laptop or desktop with a stable internet connection and a charged battery.",
+            "Keep this window in full screen until you finish the whole assessment.",
+            "Keep your face clearly visible to the camera in a well-lit room.",
+            "Answer every question yourself. Your work is saved automatically."],
+    "donts": ["Do not switch tabs, open other applications or exit full screen.",
+              "Do not use another device, a calculator app, notes, AI tools or help from anyone.",
+              "Do not copy, paste, take screenshots or record the questions.",
+              "Do not refresh or close the browser. Leaving the secure window will auto-submit your test."],
+    "declaration": "I will complete this assessment on my own, follow these rules, and accept that leaving the secure window may submit my test automatically.",
+}
+
+
+def coding_started(candidate, assessment) -> bool:
+    """Coding problems stay hidden until the candidate's coding round has begun."""
+    if not candidate.attempt_state:
+        return True
+    entry = lifecycle.round_entry(candidate.attempt_state, "coding")
+    if entry is None:
+        return False
+    if entry.get("started_at") is not None:
+        return True
+    view = lifecycle.resolve(candidate.attempt_state, candidate.deadline, now()) if not candidate.finalized_at else candidate.attempt_state
+    entry = lifecycle.round_entry(view, "coding")
+    return bool(entry and entry.get("started_at") is not None)
+
+
+def client_policy(assessment, candidate=None) -> dict:
+    policy = lifecycle.candidate_policy(candidate, assessment) if candidate is not None else lifecycle.proctoring_policy(assessment)
+    value = {k: policy[k] for k in ("lockdown", "grace_seconds", "max_violations", "camera", "screen", "snapshot_interval_seconds",
+                                    "block_clipboard", "single_monitor", "chromium_only", "reconnect_grace_seconds", "watermark")}
+    value["safe_exam_browser"] = bool(policy.get("seb_config_key"))
+    value["camera_exempt"] = bool(policy.get("camera_exempt"))
+    return value
+
+
+def attempt_dict(request, db, candidate, assessment):
+    status = candidate_status(candidate, assessment)
+    mask = status in {"in_progress", "ready"}
+    state = response_states(db, [candidate.id])[candidate.id]
+    best = dict(state["best"])
+    if mask:
+        for pid, mode in state["modes"].items():
+            if mode["kind"] == "written":
+                best[pid] = 0
+    score, maximum, best = scores(db, candidate, assessment, best)
+    test_set = assigned(assessment, candidate)
+    show_coding = coding_enabled(assessment) and coding_started(candidate, assessment)
+    modes = {pid: ({**mode, "status": "awaiting_finish"} if mask and mode["kind"] == "written" and mode.get("status") != "superseded" else mode)
+             for pid, mode in state["modes"].items()}
+    problems = []
+    for entry in (test_set["problems"] if show_coding else []):
+        payload = assessment.snapshots.get(entry["problem_id"], {})
+        # Metadata can be read without parsing the large hidden-test snapshot.
+        problems.append({"id": entry["problem_id"], "title": payload.get("title", entry["problem_id"]), "difficulty": payload.get("difficulty", "Medium"),
+                         "category": payload.get("category", "General"), "tags": payload.get("tags", []), "languages": payload.get("languages", list(LANGUAGES)),
+                         "examples": len(payload.get("examples", [])), "hidden_tests": len(payload.get("hidden_tests", [])),
+                         "points": entry["points"], "best_score": best.get(entry["problem_id"], 0),
+                         "answer_mode": modes.get(entry["problem_id"], {}).get("kind"),
+                         "selected_submission_id": modes.get(entry["problem_id"], {}).get("submission_id")})
+    rows = db.scalars(select(Submission).where(Submission.candidate_id == candidate.id).order_by(Submission.created_at.desc()).limit(100)).all() if show_coding else []
+    summary = grading_summary(state)
+    if mask:
+        summary.update(written_pending=0, written_failed=0, written_review_pending=0)
+    value = {"id": candidate.id, "candidate": {"id": candidate.id, "name": candidate.name, "roll_number": candidate.roll_number, "course": candidate.course},
+             "assessment": {"id": assessment.id, "title": assessment.title, "description": assessment.description, "instructions": assessment.instructions,
+                            "duration_minutes": assessment.duration_minutes, "allow_written": assessment.allow_written and coding_enabled(assessment)},
+             "set": {"name": test_set["name"], "problems": problems, "problem_count": len(test_set["problems"]) if coding_enabled(assessment) else 0},
+             "status": status, "started_at": candidate.started_at, "deadline": candidate.deadline, "server_time": now(),
+             "score": score, "max_score": maximum, "answer_modes": modes, **summary,
+             "submissions": [submission_dict(s, selected=state["modes"].get(s.problem_id, {}).get("submission_id") == s.id, mask_written=mask) for s in rows],
+             "drafts": [draft_dict(d) for d in db.scalars(select(Draft).where(Draft.candidate_id == candidate.id))] if show_coding else []}
+    if candidate.attempt_state:
+        from .aptitude import aptitude_config, aptitude_entries
+        plan = lifecycle.round_plan(assessment)
+        aptitude_count = len(aptitude_entries(assessment, candidate.set_name)) if aptitude_config(assessment).get("enabled") else 0
+        answered = 0
+        if aptitude_count:
+            from .database import AptitudeAnswer
+            answered = db.scalar(select(func.count()).select_from(AptitudeAnswer).where(AptitudeAnswer.candidate_id == candidate.id,
+                                                                                      AptitudeAnswer.choice.is_not(None))) or 0
+        ready = {**DEFAULT_READY_PAGE, **{k: v for k, v in (assessment.ready_page or {}).items() if v}}
+        value.update(flow=lifecycle.state_view(candidate, assessment), proctoring=client_policy(assessment, candidate), ready_page=ready,
+                     round_plan=[{"key": r["key"], "title": r["title"], "duration_minutes": r["duration"] // 60,
+                                  "items": aptitude_count if r["key"] == "aptitude" else len(test_set["problems"])} for r in plan],
+                     aptitude={"total": aptitude_count, "answered": answered,
+                               "negative_marking": float(aptitude_config(assessment).get("negative_marking") or 0)},
+                     # The camera problem this ready page last reported, so a camera that
+                     # works now clears it (and one that always worked sends nothing).
+                     camera_check=(candidate.attempt_state.get("camera_check") or {}).get("status"))
+    return value
+
+
+def audit(db, actor, action, subject="", detail=""):
+    db.add(Audit(actor_id=actor, action=action, subject_id=subject, detail=detail[:500]))
+
+
+def select_response(db, candidate, submission):
+    """Make ``submission`` the problem's answer and remove the earlier ones.
+
+    Only the latest submitted answer of a problem counts, code or written. Earlier
+    submissions are deleted, so reports show one current solution per problem and
+    storage does not grow with every resubmission. Queued work for them simply
+    disappears; a worker already evaluating one finishes harmlessly, because its
+    fenced update no longer matches a row (and no provider call is spent on a
+    written answer that was not yet graded).
+    """
+    choice = db.scalar(select(ResponseChoice).where(ResponseChoice.candidate_id == candidate.id,
+                                                   ResponseChoice.problem_id == submission.problem_id))
+    if choice:
+        choice.kind, choice.submission_id = submission.kind, submission.id
+    else:
+        db.add(ResponseChoice(candidate_id=candidate.id, problem_id=submission.problem_id,
+                              kind=submission.kind, submission_id=submission.id))
+    db.flush()  # the choice points at the new answer before the earlier ones go
+    db.execute(delete(Submission).where(Submission.candidate_id == candidate.id, Submission.problem_id == submission.problem_id,
+                                        Submission.mode == "submit", Submission.id != submission.id))
+
+
+def keep_latest_run(db, candidate, run):
+    """Example runs never count; only a problem's latest run is kept for its console."""
+    db.execute(delete(Submission).where(Submission.candidate_id == candidate.id, Submission.problem_id == run.problem_id,
+                                        Submission.mode == "run", Submission.id != run.id))
+
+
+def release_written_early(db, candidate, assessment, configured, cutoff):
+    """Start grading selected written answers while the attempt continues.
+
+    Only answers submitted before ``cutoff`` (the debounce) are released, so quick
+    resubmissions do not each cost a provider call. Results stay hidden from the
+    candidate until the attempt ends; a superseded answer's grade is discarded.
+    """
+    if not configured or candidate_status(candidate, assessment) != "in_progress":
+        return
+    choices = db.scalars(select(ResponseChoice).where(ResponseChoice.candidate_id == candidate.id,
+                                                     ResponseChoice.kind == "written")).all()
+    for choice in choices:
+        row = db.get(Submission, choice.submission_id)
+        if row and row.status == "awaiting_finish" and row.created_at <= cutoff:
+            row.status, row.error, row.lease_owner, row.lease_until = "queued", None, None, None
+
+
+def enforce(request, db, candidate, assessment):
+    """Apply round transitions and secure-window enforcement before a candidate write."""
+    lifecycle.persist(db, candidate, assessment, written_configured(request, assessment.written_policy))
+
+
+def require_round(candidate, assessment, key, message=None):
+    if not lifecycle.round_open(candidate, assessment, key):
+        status = candidate_status(candidate, assessment)
+        if status == "ready":
+            raise HTTPException(409, "Start your assessment from the ready page first.")
+        if status not in {"in_progress"}:
+            raise HTTPException(409, "This assessment attempt is finished. Your saved work is retained.")
+        raise HTTPException(409, message or f"The {lifecycle.ROUND_TITLES.get(key, key).lower()} round is not open now.")
+
+
+@router.get("/admin/grading-config")
+def grading_config(request: Request, actor=Depends(require_admin)):
+    from .written_grading import grading_config as config
+    return {**config(), "configured": written_configured(request)}
+
+
+@router.get("/session")
+def session_info(request: Request):
+    who = identity(request)
+    if who is None:
+        return {"role": None}
+    with request.app.state.platform.sessions() as db:
+        if who[0] == "admin":
+            admin = db.get(Admin, who[1])
+            return {"role": "admin", "user": {"id": admin.id, "username": admin.username}}
+        candidate, assessment = candidate_context(db, who[1])
+        return {"role": "candidate", "user": {"id": candidate.id, "name": candidate.name}, "attempt": attempt_dict(request, db, candidate, assessment)}
+
+
+@router.post("/admin/login")
+def admin_login(request: Request, response: Response, body: AdminLogin):
+    throttle(request, "admin_login", 12, 300)
+    with request.app.state.platform.sessions() as db:
+        admin = db.scalar(select(Admin).where(Admin.username == body.username))
+        if not admin:
+            # Perform comparable work for missing usernames to reduce enumeration.
+            verify_password(body.password, "pbkdf2_sha256$310000$invalid$" + "0" * 64)
+            raise HTTPException(401, "Invalid username or password")
+        if not verify_password(body.password, admin.password_hash):
+            raise HTTPException(401, "Invalid username or password")
+        set_session(request, response, "admin", admin.id)
+        return {"role": "admin", "user": {"id": admin.id, "username": admin.username}}
+
+
+@router.post("/logout")
+def logout(request: Request, response: Response):
+    token = request.cookies.get(COOKIE, "")
+    if token:
+        with request.app.state.platform.sessions.begin() as db:
+            db.execute(delete(LoginSession).where(LoginSession.token_hash == hashlib.sha256(token.encode()).hexdigest()))
+    response.delete_cookie(COOKIE, path="/")
+    return {"ok": True}
+
+
+@router.get("/admin/assessments")
+def assessments(request: Request, actor=Depends(require_admin)):
+    with request.app.state.platform.sessions() as db:
+        return [assessment_dict(db, a) for a in db.scalars(select(Assessment).order_by(Assessment.created_at.desc()).limit(500))]
+
+
+@router.get("/admin/assessments/{assessment_id}")
+def assessment_get(request: Request, assessment_id: str, actor=Depends(require_admin)):
+    with request.app.state.platform.sessions() as db:
+        a = db.get(Assessment, assessment_id)
+        if not a:
+            raise HTTPException(404, "Assessment was not found")
+        return assessment_dict(db, a)
+
+
+def apply_assessment(request, db, assessment, body):
+    for test_set in body.sets:
+        for p in test_set.problems:
+            get_bank_problem(request, db, p.problem_id)
+    aptitude_ids = {e.question_id for s in body.sets for e in s.aptitude}
+    if body.rounds:
+        aptitude_ids |= {e.question_id for e in body.rounds.aptitude.questions}
+    if aptitude_ids:
+        found = set(db.scalars(select(AptitudeQuestion.id).where(AptitudeQuestion.id.in_(aptitude_ids))))
+        if aptitude_ids - found:
+            raise HTTPException(404, "An aptitude question was not found in the question bank")
+    fields = body.model_dump(exclude={"revision", "join_code"})
+    for key in ("rounds", "proctoring", "ready_page"):
+        fields[key] = fields[key] or {}
+    for key, value in fields.items():
+        setattr(assessment, key, value)
+    if body.join_code:
+        assessment.join_code = body.join_code.upper()
+
+
+@router.post("/admin/assessments", status_code=201)
+def assessment_create(request: Request, body: AssessmentBody, actor=Depends(require_admin)):
+    try:
+        with request.app.state.platform.sessions.begin() as db:
+            a = Assessment(join_code=body.join_code.upper() if body.join_code else secrets.token_hex(4).upper())
+            apply_assessment(request, db, a, body)
+            db.add(a)
+            db.flush()
+            audit(db, actor, "assessment.create", a.id)
+            return assessment_dict(db, a)
+    except IntegrityError:
+        raise HTTPException(409, "This join code is already in use") from None
+
+
+@router.put("/admin/assessments/{assessment_id}")
+def assessment_update(request: Request, assessment_id: str, body: AssessmentBody, actor=Depends(require_admin)):
+    try:
+        with request.app.state.platform.sessions.begin() as db:
+            if request.app.state.platform.is_sqlite:
+                db.execute(text("BEGIN IMMEDIATE"))
+            a = db.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+            if not a:
+                raise HTTPException(404, "Assessment was not found")
+            if a.status != "draft":
+                raise HTTPException(409, "Published assessments are immutable. Create a new assessment to change questions or marks.")
+            if body.revision is not None and body.revision != a.revision:
+                raise HTTPException(409, "This assessment was changed in another tab. Reload before saving.")
+            apply_assessment(request, db, a, body)
+            a.revision += 1
+            audit(db, actor, "assessment.update", a.id)
+            db.flush()
+            return assessment_dict(db, a)
+    except IntegrityError:
+        raise HTTPException(409, "This join code is already in use") from None
+
+
+@router.post("/admin/assessments/{assessment_id}/{action}")
+def assessment_transition(request: Request, assessment_id: str, action: Literal["publish", "close", "archive"], actor=Depends(require_admin)):
+    with request.app.state.platform.sessions.begin() as db:
+        if request.app.state.platform.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        a = db.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+        if not a:
+            raise HTTPException(404, "Assessment was not found")
+        if action == "publish":
+            if a.status != "draft":
+                raise HTTPException(409, "Only draft assessments can be published")
+            coding = coding_enabled(a)
+            if not a.sets:
+                raise HTTPException(422, "Add at least one question set before publication")
+            if coding and any(not s["problems"] for s in a.sets):
+                raise HTTPException(422, "Every set must contain at least one question before publication")
+            written = a.allow_written and coding
+            if written and not written_configured(request):
+                raise HTTPException(422, "Configure an OpenAI key and written grading model before publishing an assessment with written responses")
+            if written:
+                from .written_grading import grading_config as config
+                metadata = config()
+                a.written_policy = {key: metadata[key] for key in ("provider", "model", "rubric_version")}
+            totals = [round(sum(p["points"] for p in s["problems"]), 5) for s in a.sets] if coding else [0]
+            if len(set(totals)) != 1:
+                raise HTTPException(422, "All randomly allocated sets must have the same total points")
+            if a.ends_at and a.ends_at <= now():
+                raise HTTPException(422, "The closing time has already passed")
+            aptitude_payloads = {}
+            if lifecycle.has_round(a, "aptitude"):
+                from .aptitude import validate_for_publish
+                aptitude_payloads = validate_for_publish(db, a)
+            from ..platform_import import snapshot_problem
+            snapshots = {}
+            for test_set in (a.sets if coding else []):
+                for p in test_set["problems"]:
+                    if p["problem_id"] not in snapshots:
+                        problem = get_bank_problem(request, db, p["problem_id"])
+                        if not problem.examples or not problem.hidden:
+                            raise HTTPException(422, f"{problem.title} needs visible examples and hidden test cases before publication")
+                        db.add(ProblemSnapshot(assessment_id=a.id, problem_id=problem.id, payload=snapshot_problem(problem)))
+                        snapshots[problem.id] = {**summary(problem), "examples": [None] * len(problem.examples), "hidden_tests": [None] * len(problem.hidden), "detail": problem_detail(problem)}
+            for question_id, payload in aptitude_payloads.items():
+                db.add(AptitudeSnapshot(assessment_id=a.id, question_id=question_id, payload=payload))
+            a.snapshots = snapshots
+            a.status = "published"
+        elif action == "close":
+            if a.status != "published":
+                raise HTTPException(409, "Only a published assessment can be closed")
+            a.status = "closed"
+        else:
+            if a.status == "published":
+                raise HTTPException(409, "Close this assessment before archiving it")
+            a.status = "archived"
+        a.revision += 1
+        audit(db, actor, f"assessment.{action}", a.id)
+        return assessment_dict(db, a)
+
+
+@router.get("/admin/problems")
+def problem_bank(request: Request, actor=Depends(require_admin)):
+    with request.app.state.platform.sessions() as db:
+        core = [{**summary(p), "source": "library"} for p in request.app.state.store.list()]
+        from ..platform_import import problem_from_pack
+        return core + [{**summary(problem_from_pack(row.payload)), "source": "import"} for row in db.scalars(select(ImportedProblem))]
+
+
+@router.get("/admin/problems/template")
+def problem_import_template(actor=Depends(require_admin)):
+    from ..platform_import import problem_template
+    return problem_template()
+
+
+@router.post("/admin/problems/preview")
+async def problem_import_preview(request: Request, actor=Depends(require_admin)):
+    from ..platform_import import preview_problem_pack
+    try:
+        return preview_problem_pack((await request.body()).decode("utf-8"))
+    except UnicodeDecodeError:
+        raise HTTPException(422, "Import JSON must use UTF-8 encoding") from None
+
+
+@router.post("/admin/problems/import", status_code=201)
+async def problem_import(request: Request, actor=Depends(require_admin)):
+    from ..platform_import import parse_problem_pack
+    try:
+        payload, problem = parse_problem_pack((await request.body()).decode("utf-8"))
+    except UnicodeDecodeError:
+        raise HTTPException(422, "Import JSON must use UTF-8 encoding") from None
+    try:
+        with request.app.state.platform.sessions.begin() as db:
+            if problem.id in request.app.state.store or db.get(ImportedProblem, problem.id):
+                raise HTTPException(409, "This problem ID already exists. Use a new ID for a new version.")
+            db.add(ImportedProblem(id=problem.id, payload=payload))
+            audit(db, actor, "problem.import", problem.id)
+        return summary(problem)
+    except IntegrityError:
+        raise HTTPException(409, "This problem ID already exists") from None
+
+
+@router.get("/admin/problems/{problem_id}")
+def admin_problem_detail(request: Request, problem_id: str, actor=Depends(require_admin)):
+    with request.app.state.platform.sessions() as db:
+        return problem_detail(get_bank_problem(request, db, problem_id))
+
+
+@router.post("/candidate/join")
+def candidate_join(request: Request, response: Response, body: Join):
+    throttle(request, "candidate_join", 1200, 60)
+    throttle(request, "join_credential_" + hashlib.sha256(f"{body.join_code.upper()}:{body.roll_number.upper()}".encode()).hexdigest(), 12, 300)
+    database = request.app.state.platform
+    pin_hash = hash_password(body.pin)  # keep CPU work outside the allocation lock
+    with database.sessions.begin() as db:
+        if database.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        a = db.scalar(select(Assessment).where(Assessment.join_code == body.join_code.upper()).with_for_update())
+        if not a:
+            raise HTTPException(404, "This assessment code was not found")
+        require_safe_exam_browser(request, (a.proctoring or {}).get("seb_config_key") or "")
+        roll = body.roll_number.upper().strip()
+        c = db.scalar(select(Candidate).where(Candidate.assessment_id == a.id, Candidate.roll_number == roll))
+        if c:
+            if not verify_password(body.pin, c.pin_hash):
+                raise HTTPException(401, "This roll number is already registered. Enter the original access PIN to resume.")
+        else:
+            if a.status != "published":
+                raise HTTPException(409, "This assessment is not accepting candidates")
+            timestamp = now()
+            if a.starts_at and timestamp < a.starts_at:
+                raise HTTPException(409, "This assessment has not opened yet")
+            if a.ends_at and timestamp >= a.ends_at:
+                raise HTTPException(409, "This assessment has closed")
+            counts = dict(db.execute(select(Candidate.set_name, func.count()).where(Candidate.assessment_id == a.id).group_by(Candidate.set_name)).all())
+            minimum = min(counts.get(s["name"], 0) for s in a.sets)
+            options = [s["name"] for s in a.sets if counts.get(s["name"], 0) == minimum]
+            if lifecycle.uses_rounds(a):
+                # Joining allocates the set; the timers start from the ready page.
+                c = Candidate(assessment_id=a.id, roll_number=roll, name=body.name, course=body.course, pin_hash=pin_hash,
+                              set_name=secrets.choice(options), started_at=timestamp, joined_at=timestamp,
+                              deadline=lifecycle.placeholder_deadline(a, timestamp), attempt_state=lifecycle.new_state(a))
+            else:
+                deadline = min(timestamp + a.duration_minutes * 60, a.ends_at or float("inf"))
+                c = Candidate(assessment_id=a.id, roll_number=roll, name=body.name, course=body.course,
+                              pin_hash=pin_hash, set_name=secrets.choice(options), started_at=timestamp, deadline=deadline, joined_at=timestamp)
+            db.add(c)
+            db.flush()
+            allowance = db.scalar(select(CameraExemption).where(CameraExemption.assessment_id == a.id, CameraExemption.roll_number == roll))
+            if allowance and c.attempt_state is not None:
+                # Allowed in advance to start without a camera (a lab row without webcams).
+                c.attempt_state = {**c.attempt_state, "camera_exempt": {"at": timestamp, "by": allowance.created_by, "reason": allowance.reason}}
+                lifecycle.record_event(db, c.id, "camera_exempted", f"Allowed to continue without a camera (roll number allowed before joining): "
+                                                                     f"{allowance.reason}", severity="info")
+            if allowance:
+                db.delete(allowance)
+        policy = lifecycle.proctoring_policy(a)
+        if policy["single_session"]:
+            others = db.scalar(select(func.count()).select_from(LoginSession).where(LoginSession.role == "candidate", LoginSession.subject_id == c.id,
+                                                                                LoginSession.expires_at > now()))
+            if others and candidate_status(c, a) in {"in_progress", "ready"}:
+                lifecycle.record_event(db, c.id, "new_device_login",
+                                       f"Signed in again from {request.client.host if request.client else 'unknown'}; the previous session was ended",
+                                       severity="medium")
+        payload = attempt_dict(request, db, c, a)
+        candidate_id = c.id
+        credential_hash = c.pin_hash
+    set_session(request, response, "candidate", candidate_id, credential_hash=credential_hash, exclusive=policy["single_session"])
+    return payload
+
+
+@router.get("/candidate/attempt")
+def attempt(request: Request, candidate_id=Depends(require_candidate)):
+    with request.app.state.platform.sessions() as db:
+        c, a = candidate_context(db, candidate_id)
+        return attempt_dict(request, db, c, a)
+
+
+def require_coding_visible(candidate, assessment):
+    if not coding_enabled(assessment):
+        raise HTTPException(404, "This assessment has no coding round")
+    if not coding_started(candidate, assessment):
+        raise HTTPException(409, "The coding round has not started yet.")
+
+
+@router.get("/candidate/problems/{problem_id}")
+def candidate_problem(request: Request, problem_id: str, candidate_id=Depends(require_candidate)):
+    with request.app.state.platform.sessions() as db:
+        c, a = candidate_context(db, candidate_id)
+        require_coding_visible(c, a)
+        entry = ensure_problem(a, c, problem_id)
+        return {**a.snapshots[problem_id]["detail"], "points": entry["points"]}
+
+
+@router.get("/candidate/problems/{problem_id}/draft")
+def draft_get(request: Request, problem_id: str, language: Literal["c", "cpp", "java", "python", "written"] = "python", candidate_id=Depends(require_candidate)):
+    with request.app.state.platform.sessions() as db:
+        c, a = candidate_context(db, candidate_id)
+        require_coding_visible(c, a)
+        ensure_problem(a, c, problem_id)
+        if language == "written" and not a.allow_written:
+            raise HTTPException(422, "Written responses are not enabled for this assessment")
+        row = db.scalar(select(Draft).where(Draft.candidate_id == c.id, Draft.problem_id == problem_id, Draft.language == language))
+        return draft_dict(row) if row else {"problem_id": problem_id, "language": language, "code": None, "revision": 0, "updated_at": None}
+
+
+@router.put("/candidate/problems/{problem_id}/draft")
+def draft_save(request: Request, problem_id: str, body: DraftBody, candidate_id=Depends(require_candidate)):
+    with request.app.state.platform.sessions.begin() as db:
+        if request.app.state.platform.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        c, a = candidate_context(db, candidate_id, lock=True)
+        enforce(request, db, c, a)
+        require_round(c, a, "coding")
+        ensure_problem(a, c, problem_id)
+        if body.language == "written" and (not a.allow_written or len(body.code) > 20000):
+            raise HTTPException(422, "Written responses must be enabled and contain at most 20,000 characters")
+        if body.language != "written" and body.language not in a.snapshots[problem_id]["languages"]:
+            raise HTTPException(422, "This language is not available for this problem")
+        row = db.scalar(select(Draft).where(Draft.candidate_id == c.id, Draft.problem_id == problem_id, Draft.language == body.language).with_for_update())
+        revision = row.revision if row else 0
+        if body.revision is not None and body.revision != revision:
+            raise HTTPException(409, "This draft changed in another tab. Reload to avoid overwriting your work.")
+        if row:
+            row.code, row.updated_at, row.revision = body.code, now(), revision + 1
+        else:
+            row = Draft(candidate_id=c.id, problem_id=problem_id, language=body.language, code=body.code)
+            db.add(row)
+            db.flush()
+        return draft_dict(row)
+
+
+@router.post("/candidate/submissions", status_code=202)
+def candidate_submit(request: Request, body: SubmitBody, candidate_id=Depends(require_candidate)):
+    database = request.app.state.platform
+    with database.sessions.begin() as db:
+        if database.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        c, a = candidate_context(db, candidate_id, lock=True)
+        existing = db.scalar(select(Submission).where(Submission.candidate_id == c.id, Submission.idempotency_key == body.idempotency_key))
+        if existing:
+            if existing.kind != "code" or any(getattr(existing, k) != getattr(body, k) for k in ("problem_id", "language", "code", "mode")):
+                raise HTTPException(409, "This request ID was already used for different code")
+            return submission_dict(existing)
+        enforce(request, db, c, a)
+        if candidate_status(c, a) != "in_progress":
+            raise HTTPException(409, "The deadline has passed or this attempt has finished")
+        require_round(c, a, "coding")
+        ensure_problem(a, c, body.problem_id)
+        if body.language not in a.snapshots[body.problem_id]["languages"]:
+            raise HTTPException(422, "This language is not available for this problem")
+        pending = db.scalar(select(func.count()).select_from(Submission).where(Submission.candidate_id == c.id, Submission.status.in_(["queued", "running"])))
+        if pending >= 2:
+            raise HTTPException(429, "Please wait for your pending code evaluations to finish", headers={"Retry-After": "3"})
+        queued = db.scalar(select(func.count()).select_from(Submission).where(Submission.kind == "code", Submission.status.in_(["queued", "running"])))
+        if queued >= 10000:
+            raise HTTPException(503, "The evaluation queue is at capacity. Please retry shortly.", headers={"Retry-After": "10"})
+        recent = db.scalar(select(func.count()).select_from(Submission).where(Submission.candidate_id == c.id, Submission.created_at > now() - 60))
+        if recent >= 20:
+            raise HTTPException(429, "Too many evaluations. Please wait a moment.", headers={"Retry-After": "10"})
+        # Replaced submissions are deleted, so rows alone no longer show the rate.
+        lifecycle.limit_candidate(c.id, "submissions", 20)
+        row = Submission(candidate_id=c.id, assessment_id=a.id, kind="code", **body.model_dump())
+        db.add(row)
+        db.flush()
+        if body.mode == "submit":
+            select_response(db, c, row)
+        else:
+            keep_latest_run(db, c, row)
+        return submission_dict(row, selected=body.mode == "submit")
+
+
+@router.post("/candidate/written-submissions", status_code=202)
+def candidate_written_submit(request: Request, body: WrittenSubmitBody, candidate_id=Depends(require_candidate)):
+    with request.app.state.platform.sessions.begin() as db:
+        if request.app.state.platform.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        c, a = candidate_context(db, candidate_id, lock=True)
+        existing = db.scalar(select(Submission).where(Submission.candidate_id == c.id, Submission.idempotency_key == body.idempotency_key))
+        if existing:
+            if existing.kind != "written" or existing.problem_id != body.problem_id or existing.code != body.text:
+                raise HTTPException(409, "This request ID was already used for a different response")
+            return submission_dict(existing, mask_written=candidate_status(c, a) in {"in_progress", "ready"})
+        enforce(request, db, c, a)
+        if candidate_status(c, a) != "in_progress":
+            raise HTTPException(409, "The deadline has passed or this attempt has finished")
+        if not a.allow_written:
+            raise HTTPException(422, "Written responses are not enabled for this assessment")
+        require_round(c, a, "coding")
+        ensure_problem(a, c, body.problem_id)
+        recent = db.scalar(select(func.count()).select_from(Submission).where(Submission.candidate_id == c.id, Submission.created_at > now() - 60))
+        if recent >= 20:
+            raise HTTPException(429, "Too many submissions. Please wait a moment.", headers={"Retry-After": "10"})
+        lifecycle.limit_candidate(c.id, "submissions", 20)
+        row = Submission(candidate_id=c.id, assessment_id=a.id, problem_id=body.problem_id, language="written", code=body.text,
+                         kind="written", mode="submit", idempotency_key=body.idempotency_key, status="awaiting_finish")
+        db.add(row)
+        db.flush()
+        select_response(db, c, row)
+        return submission_dict(row, selected=True)
+
+
+@router.get("/candidate/submissions/{submission_id}")
+def candidate_submission(request: Request, submission_id: str, candidate_id=Depends(require_candidate)):
+    with request.app.state.platform.sessions() as db:
+        row = db.get(Submission, submission_id)
+        if not row or row.candidate_id != candidate_id:
+            raise HTTPException(404, "Submission was not found")
+        c, a = candidate_context(db, candidate_id)
+        return submission_dict(row, mask_written=candidate_status(c, a) in {"in_progress", "ready"})
+
+
+@router.post("/candidate/finalize")
+def finalize(request: Request, candidate_id=Depends(require_candidate)):
+    with request.app.state.platform.sessions.begin() as db:
+        if request.app.state.platform.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        c, a = candidate_context(db, candidate_id, lock=True)
+        configured = written_configured(request, a.written_policy)
+        if c.attempt_state:
+            enforce(request, db, c, a)
+            if candidate_status(c, a) == "ready":
+                raise HTTPException(409, "Start your assessment before finishing it.")
+            lifecycle.finalize(db, c, a, "submitted", configured)
+        elif not c.finalized_at:
+            c.finalized_at = now()
+            c.finish_reason = "submitted" if c.finalized_at < c.deadline and a.status == "published" else "expired" if c.finalized_at >= c.deadline else "closed"
+        activate_written(db, c, a, configured)
+        db.flush()
+        return attempt_dict(request, db, c, a)
+
+
+@router.post("/candidate/events", status_code=201)
+def record_event(request: Request, body: EventBody, candidate_id=Depends(require_candidate)):
+    with request.app.state.platform.sessions.begin() as db:
+        c, a = candidate_context(db, candidate_id, lock=True)
+        if candidate_status(c, a) != "in_progress":
+            return {"ok": True}
+        count = db.scalar(select(func.count()).select_from(IntegrityEvent).where(IntegrityEvent.candidate_id == candidate_id))
+        if count < 500:
+            db.add(IntegrityEvent(candidate_id=candidate_id, kind=body.kind, detail=body.detail))
+        return {"ok": True}
+
+
+@router.get("/admin/candidates")
+def candidates(request: Request, assessment_id: str | None = None, sort: Literal["recent", "score_desc", "score_asc"] = "recent",
+               response_type: Literal["all", "code", "written", "mixed", "none"] = "all",
+               grading_state: Literal["all", "pending", "complete", "needs_attention"] = "all", min_score: float | None = None,
+               max_score: float | None = None, search: str = "", status: str = "", actor=Depends(require_admin)):
+    with request.app.state.platform.sessions() as db:
+        q = select(Candidate).order_by(Candidate.started_at.desc())
+        if assessment_id:
+            q = q.where(Candidate.assessment_id == assessment_id)
+        rows = db.scalars(q).all()
+        by_id = {a.id: a for a in db.scalars(select(Assessment).where(Assessment.id.in_({c.assessment_id for c in rows})))}
+        return filter_reports(batch_reports(db, rows, by_id), sort, response_type, grading_state, min_score, max_score, search, status)
+
+
+def filter_reports(rows, sort, response_type, grading_state, min_score, max_score, search="", status=""):
+    if any(value is not None and not math.isfinite(value) for value in (min_score, max_score)):
+        raise HTTPException(422, "Score filters must be finite numbers")
+    if min_score is not None and max_score is not None and min_score > max_score:
+        raise HTTPException(422, "Minimum score cannot exceed maximum score")
+    search = search.strip().casefold()
+    rows = [r for r in rows if (response_type == "all" or r["answer_mode"] == response_type or response_type in {"code", "written"} and r["answer_mode"] == "mixed")
+            and (grading_state == "all" or r["grade_status"] == grading_state)
+            and (min_score is None or r["score"] >= min_score) and (max_score is None or r["score"] <= max_score)
+            and (not search or search in f'{r["name"]} {r["roll_number"]} {r["course"]}'.casefold())
+            and (not status or status == "all" or r["status"] == status)]
+    if sort == "score_desc":
+        rows.sort(key=lambda r: (-r["percentage"], -r["score"], r["roll_number"], r["id"]))
+    elif sort == "score_asc":
+        rows.sort(key=lambda r: (r["percentage"], r["score"], r["roll_number"], r["id"]))
+    else:
+        rows.sort(key=lambda r: (-r["started_at"], r["id"]))
+    return rows
+
+
+def solution_state(row) -> str:
+    """Where a problem's counted submission stands, for the administrator's report."""
+    if row is None:
+        return "none"
+    result = row.result or {}
+    if row.status in {"awaiting_finish", "queued", "running"}:
+        return "pending"
+    if row.status in {"failed", "blocked_config"} or (row.kind == "code" and result.get("verdict") == "INTERNAL_ERROR"):
+        return "failed"
+    if row.status == "completed":
+        return "review" if row.kind == "written" and not result.get("manual_review") else "scored"
+    return row.status
+
+
+def latest_solutions(db, candidate, assessment, report, rows, drafts):
+    """One entry per assigned problem: its latest submission, the only one that counts."""
+    by_id = {row.id: row for row in rows}
+    worked = {}
+    for draft in drafts:
+        worked.setdefault(draft.problem_id, set()).add(draft.language)
+    solutions = []
+    for entry in coding_entries(assessment, candidate):
+        pid = entry["problem_id"]
+        chosen = (report["answer_modes"].get(pid) or {}).get("submission_id")
+        if chosen:
+            row = by_id.get(chosen) or db.get(Submission, chosen)
+        else:  # attempts that predate response choices: the latest submitted code
+            row = next((r for r in rows if r.problem_id == pid and r.mode == "submit" and r.kind == "code"), None)
+        score = bounded_score(report["problem_scores"].get(pid)) if row else 0
+        solutions.append({"problem_id": pid, "points": entry["points"], "state": solution_state(row), "score": score,
+                          "earned": round(entry["points"] * score / 100, 2),
+                          "submission": submission_dict(row, include_code=True, selected=True) if row else None,
+                          "draft_languages": sorted(worked.get(pid, ()))})
+    return solutions
+
+
+@router.get("/admin/candidates/{candidate_id}")
+def candidate_report(request: Request, candidate_id: str, actor=Depends(require_admin)):
+    with request.app.state.platform.sessions() as db:
+        c, a = candidate_context(db, candidate_id)
+        report = report_dict(db, c, a)
+        from .aptitude import candidate_review
+        rows = db.scalars(select(Submission).where(Submission.candidate_id == c.id).order_by(Submission.created_at.desc()).limit(500)).all()
+        drafts = db.scalars(select(Draft).where(Draft.candidate_id == c.id)).all()
+        return {"candidate": report, "assessment": assessment_dict(db, a), "flow": lifecycle.state_view(c, a),
+                "aptitude": candidate_review(db, c, a),
+                "problems": [{**a.snapshots.get(entry["problem_id"], {}).get("detail", {"id": entry["problem_id"], "title": entry["problem_id"]}),
+                              "points": entry["points"], "written_guidance": entry.get("written_guidance", "")} for entry in coding_entries(a, c)],
+                "submissions": [submission_dict(row, include_code=True, selected=report["answer_modes"].get(row.problem_id, {}).get("submission_id") == row.id) for row in rows],
+                "solutions": latest_solutions(db, c, a, report, rows, drafts),
+                "drafts": [draft_dict(d) for d in drafts],
+                "events": [{"id": e.id, "kind": e.kind, "detail": e.detail, "severity": e.severity, "round": e.round, "created_at": e.created_at}
+                           for e in db.scalars(select(IntegrityEvent).where(IntegrityEvent.candidate_id == c.id).order_by(IntegrityEvent.created_at))]}
+
+
+@router.get("/admin/reports.csv")
+def csv_report(request: Request, assessment_id: str | None = None, sort: Literal["recent", "score_desc", "score_asc"] = "recent",
+               response_type: Literal["all", "code", "written", "mixed", "none"] = "all",
+               grading_state: Literal["all", "pending", "complete", "needs_attention"] = "all", min_score: float | None = None,
+               max_score: float | None = None, search: str = "", status: str = "", actor=Depends(require_admin)):
+    with request.app.state.platform.sessions() as db:
+        q = select(Candidate).order_by(Candidate.started_at)
+        if assessment_id:
+            q = q.where(Candidate.assessment_id == assessment_id)
+        fields = ["roll_number", "name", "course", "assessment_title", "set_name", "status", "finish_reason", "score", "max_score", "percentage",
+                  "aptitude_score", "aptitude_max", "aptitude_correct", "aptitude_wrong", "aptitude_answered", "aptitude_questions",
+                  "coding_score", "coding_max", "code_score", "written_score", "answer_mode", "grade_status", "score_provisional",
+                  "code_pending", "code_failed", "written_pending", "written_failed", "written_review_pending", "violations",
+                  "high_severity_events", "integrity_events", "review_decision", "review_note"]
+        buffer = io.StringIO(newline="")
+        writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        rows = db.scalars(q).all()
+        by_id = {a.id: a for a in db.scalars(select(Assessment).where(Assessment.id.in_({c.assessment_id for c in rows})))}
+        for row in filter_reports(batch_reports(db, rows, by_id), sort, response_type, grading_state, min_score, max_score, search, status):
+            # Spreadsheet formula injection protection for user-controlled text.
+            row = {k: ("'" + str(v) if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")) else v) for k, v in row.items()}
+            writer.writerow(row)
+    return StreamingResponse(iter(["\ufeff" + buffer.getvalue()]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=walkwel-assessment-results.csv"})
+
+
+@router.post("/admin/candidates/{candidate_id}/reset-pin")
+def reset_candidate_pin(request: Request, candidate_id: str, body: ResetPinBody, actor=Depends(require_admin)):
+    encoded = hash_password(body.pin)
+    with request.app.state.platform.sessions.begin() as db:
+        c, _ = candidate_context(db, candidate_id, lock=True)
+        c.pin_hash = encoded
+        db.execute(delete(LoginSession).where(LoginSession.role == "candidate", LoginSession.subject_id == c.id))
+        audit(db, actor, "candidate.reset_pin", c.id)
+    return {"ok": True}
+
+
+@router.post("/admin/candidates/{candidate_id}/extend")
+def extend_candidate_time(request: Request, candidate_id: str, body: ExtendBody, actor=Depends(require_admin)):
+    with request.app.state.platform.sessions.begin() as db:
+        if request.app.state.platform.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        c, a = candidate_context(db, candidate_id, lock=True)
+        if a.status != "published":
+            raise HTTPException(409, "Time can only be extended while the assessment is published")
+        if c.attempt_state:
+            enforce(request, db, c, a)
+            try:
+                if c.finalized_at:
+                    # A finished multi-round attempt resumes from the ready page.
+                    lifecycle.reopen(c, a, body.minutes * 60)
+                    action = "candidate.reopen"
+                elif candidate_status(c, a) == "ready":
+                    raise HTTPException(409, "This candidate has not started yet; their full time is still available")
+                else:
+                    lifecycle.extend(c, a, body.minutes * 60)
+                    action = "candidate.extend"
+            except lifecycle.TransitionError as exc:
+                raise HTTPException(409, str(exc)) from None
+            presence = db.get(Presence, c.id)
+            if presence:
+                presence.last_seen = now()
+            audit(db, actor, action, c.id, f"{body.minutes} minutes: {body.reason}")
+            return report_dict(db, c, a)
+        if c.finalized_at and c.finish_reason == "submitted":
+            raise HTTPException(409, "A candidate who submitted their final test cannot resume it")
+        if c.written_locked_at:
+            raise HTTPException(409, "Written grading has started for this finished attempt. It cannot be reopened.")
+        new_deadline = max(c.deadline, now()) + body.minutes * 60
+        if a.ends_at:
+            new_deadline = min(new_deadline, a.ends_at)
+        if new_deadline <= max(c.deadline, now()):
+            raise HTTPException(409, "The assessment closing time prevents a time extension")
+        c.deadline, c.finalized_at, c.finish_reason = new_deadline, None, None
+        audit(db, actor, "candidate.extend", c.id, f"{body.minutes} minutes: {body.reason}")
+        return report_dict(db, c, a)
+
+
+@router.put("/admin/candidates/{candidate_id}/review")
+def review_candidate(request: Request, candidate_id: str, body: ReviewBody, actor=Depends(require_admin)):
+    with request.app.state.platform.sessions.begin() as db:
+        c, a = candidate_context(db, candidate_id, lock=True)
+        c.review_decision, c.review_note = body.decision, body.note
+        audit(db, actor, "candidate.review", c.id, body.decision)
+        return report_dict(db, c, a)
+
+
+def selected_written_for_admin(db, submission_id):
+    row = db.get(Submission, submission_id)
+    if not row:
+        raise HTTPException(404, "Submission was not found")
+    c, a = candidate_context(db, row.candidate_id, lock=True)
+    row = db.scalar(select(Submission).where(Submission.id == submission_id).with_for_update().execution_options(populate_existing=True))
+    if row.kind != "written":
+        raise HTTPException(422, "This action applies only to written responses")
+    choice = db.scalar(select(ResponseChoice).where(ResponseChoice.candidate_id == c.id, ResponseChoice.problem_id == row.problem_id))
+    if not choice or choice.kind != "written" or choice.submission_id != row.id:
+        raise HTTPException(409, "This response was superseded and is not selected for scoring")
+    if candidate_status(c, a) == "in_progress":
+        raise HTTPException(409, "Written responses can be graded only after the attempt finishes")
+    return row, c, a
+
+
+def selected_code_for_admin(db, submission_id):
+    row = db.get(Submission, submission_id)
+    if not row:
+        raise HTTPException(404, "Submission was not found")
+    c, a = candidate_context(db, row.candidate_id, lock=True)
+    row = db.scalar(select(Submission).where(Submission.id == submission_id).with_for_update().execution_options(populate_existing=True))
+    if row is None:
+        raise HTTPException(404, "Submission was not found")
+    if row.kind != "code" or row.mode != "submit":
+        raise HTTPException(422, "Only submitted code can be evaluated again")
+    choice = db.scalar(select(ResponseChoice).where(ResponseChoice.candidate_id == c.id, ResponseChoice.problem_id == row.problem_id))
+    if choice and (choice.kind != "code" or choice.submission_id != row.id):
+        raise HTTPException(409, "A later submission replaced this one")
+    return row, c, a
+
+
+def code_evaluation_failed(row) -> bool:
+    return row.status == "failed" or (row.status == "completed" and (row.result or {}).get("verdict") == "INTERNAL_ERROR")
+
+
+def requeue_code(row):
+    row.status, row.error, row.result, row.completed_at, row.attempts = "queued", None, None, None, 0
+    row.lease_owner, row.lease_until = None, None
+
+
+@router.post("/admin/submissions/{submission_id}/retry")
+def retry_submission(request: Request, submission_id: str, actor=Depends(require_admin)):
+    """Evaluate a failed submission again: failed code (sandbox outage) or written grading."""
+    with request.app.state.platform.sessions.begin() as db:
+        if request.app.state.platform.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        found = db.get(Submission, submission_id)
+        if found is not None and found.kind == "code":
+            row, c, a = selected_code_for_admin(db, submission_id)
+            if not code_evaluation_failed(row):
+                raise HTTPException(409, "Only failed code evaluations can be run again")
+            requeue_code(row)
+            audit(db, actor, "code.retry", row.id)
+            return submission_dict(row, include_code=True, selected=True)
+        row, c, a = selected_written_for_admin(db, submission_id)
+        if row.status not in {"failed", "blocked_config"} or (row.result or {}).get("manual_review"):
+            raise HTTPException(409, "Only failed or blocked written evaluations can be retried")
+        if not written_configured(request, a.written_policy):
+            raise HTTPException(409, "Configure written grading before retrying this response")
+        activate_written(db, c, a, True)
+        row.status, row.error, row.completed_at, row.attempts = "queued", None, None, 0
+        row.lease_owner, row.lease_until = None, None
+        audit(db, actor, "written.retry", row.id)
+        return submission_dict(row, include_code=True, selected=True)
+
+
+@router.get("/admin/written/queue")
+def written_queue(request: Request, assessment_id: str | None = None, actor=Depends(require_admin)):
+    """Grading health for a round: counts, queue age and exact failure reasons."""
+    from .worker import written_grade_delay
+    from .written_grading import grading_config as config
+    with request.app.state.platform.sessions() as db:
+        scope = [Submission.kind == "written"]
+        if assessment_id:
+            scope.append(Submission.assessment_id == assessment_id)
+        counts = dict(db.execute(select(Submission.status, func.count()).where(*scope).group_by(Submission.status)).all())
+        oldest = db.scalar(select(func.min(Submission.created_at)).where(*scope, Submission.status.in_(["queued", "running"])))
+        failures = db.execute(select(Submission.id, Submission.problem_id, Submission.status, Submission.diagnostic, Submission.error,
+                                     Submission.attempts, Submission.created_at, Candidate.id, Candidate.name, Candidate.roll_number)
+                              .join(Candidate, Candidate.id == Submission.candidate_id)
+                              .where(*scope, Submission.status.in_(["failed", "blocked_config"]))
+                              .order_by(Submission.created_at.desc()).limit(100)).all()
+    delay = written_grade_delay()
+    return {"counts": counts, "pending": sum(counts.get(s, 0) for s in ("awaiting_finish", "queued", "running")),
+            "oldest_pending_seconds": round(now() - oldest) if oldest else 0,
+            "configured": written_configured(request), "model": config()["model"],
+            "concurrency": int(os.getenv("CODZO_WRITTEN_WORKER_CONCURRENCY", "8") or 8),
+            "grade_during_test": delay is not None, "grade_delay_seconds": delay,
+            "failures": [{"id": sid, "problem_id": pid, "status": status, "diagnostic": diagnostic or error, "attempts": attempts,
+                          "created_at": created, "candidate_id": cid, "name": name, "roll_number": roll}
+                         for sid, pid, status, diagnostic, error, attempts, created, cid, name, roll in failures]}
+
+
+@router.post("/admin/assessments/{assessment_id}/written/retry-failed")
+def retry_failed_written(request: Request, assessment_id: str, actor=Depends(require_admin)):
+    """Requeue every failed or blocked selected written answer in one action."""
+    database = request.app.state.platform
+    with database.sessions.begin() as db:
+        if database.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        a = db.get(Assessment, assessment_id)
+        if not a:
+            raise HTTPException(404, "Assessment was not found")
+        if not written_configured(request, a.written_policy):
+            raise HTTPException(409, "Configure written grading before retrying these responses")
+        ids = db.scalars(select(Submission.id).where(Submission.assessment_id == assessment_id, Submission.kind == "written",
+                                                    Submission.status.in_(["failed", "blocked_config"]))
+                         .order_by(Submission.candidate_id)).all()
+        retried = 0
+        for submission_id in ids:
+            try:
+                row, c, a = selected_written_for_admin(db, submission_id)
+            except HTTPException:
+                continue  # superseded or still in progress
+            if (row.result or {}).get("manual_review"):
+                continue
+            activate_written(db, c, a, True)
+            row.status, row.error, row.completed_at, row.attempts = "queued", None, None, 0
+            row.lease_owner, row.lease_until = None, None
+            retried += 1
+        audit(db, actor, "written.retry_failed", assessment_id, f"{retried} requeued")
+    return {"requeued": retried}
+
+
+@router.get("/admin/code/queue")
+def code_queue(request: Request, assessment_id: str | None = None, actor=Depends(require_admin)):
+    """Code evaluation health for a round: submissions still evaluating and failures."""
+    with request.app.state.platform.sessions() as db:
+        scope = [Submission.kind == "code", Submission.mode == "submit"]
+        if assessment_id:
+            scope.append(Submission.assessment_id == assessment_id)
+        counts = dict(db.execute(select(Submission.status, func.count()).where(*scope).group_by(Submission.status)).all())
+        oldest = db.scalar(select(func.min(Submission.created_at)).where(*scope, Submission.status.in_(["queued", "running"])))
+        failures = db.execute(select(Submission.id, Submission.problem_id, Submission.diagnostic, Submission.error, Submission.attempts,
+                                     Submission.created_at, Candidate.id, Candidate.name, Candidate.roll_number)
+                              .join(Candidate, Candidate.id == Submission.candidate_id)
+                              .where(*scope, Submission.status == "failed")
+                              .order_by(Submission.created_at.desc()).limit(100)).all()
+    return {"counts": counts, "pending": counts.get("queued", 0) + counts.get("running", 0), "failed": counts.get("failed", 0),
+            "oldest_pending_seconds": round(now() - oldest) if oldest else 0,
+            "failures": [{"id": sid, "problem_id": pid, "diagnostic": diagnostic or error, "attempts": attempts, "created_at": created,
+                          "candidate_id": cid, "name": name, "roll_number": roll}
+                         for sid, pid, diagnostic, error, attempts, created, cid, name, roll in failures]}
+
+
+@router.post("/admin/assessments/{assessment_id}/code/retry-failed")
+def retry_failed_code(request: Request, assessment_id: str, actor=Depends(require_admin)):
+    """Requeue every failed code evaluation of an assessment, e.g. after a sandbox outage."""
+    database = request.app.state.platform
+    with database.sessions.begin() as db:
+        if database.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        if not db.get(Assessment, assessment_id):
+            raise HTTPException(404, "Assessment was not found")
+        failed = or_(Submission.status == "failed",
+                     and_(Submission.status == "completed", Submission.result["verdict"].as_string() == "INTERNAL_ERROR"))
+        ids = db.scalars(select(Submission.id).where(Submission.assessment_id == assessment_id, Submission.kind == "code",
+                                                    Submission.mode == "submit", failed)
+                         .order_by(Submission.candidate_id)).all()
+        retried = 0
+        for submission_id in ids:
+            try:
+                row, _, _ = selected_code_for_admin(db, submission_id)
+            except HTTPException:
+                continue  # replaced by a later submission
+            requeue_code(row)
+            retried += 1
+        audit(db, actor, "code.retry_failed", assessment_id, f"{retried} requeued")
+    return {"requeued": retried}
+
+
+@router.put("/admin/submissions/{submission_id}/written-review")
+def review_written_submission(request: Request, submission_id: str, body: WrittenReviewBody, actor=Depends(require_admin)):
+    with request.app.state.platform.sessions.begin() as db:
+        if request.app.state.platform.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        row, c, a = selected_written_for_admin(db, submission_id)
+        activate_written(db, c, a, written_configured(request, a.written_policy))
+        result = dict(row.result or {"kind": "written", "verdict": "WRITTEN_REVIEWED", "score": None,
+                                     "summary": "Evaluated by an administrator", "criteria": [], "flags": []})
+        review = {"score": body.score, "reason": body.reason, "reviewed_at": now(), "reviewer_id": actor}
+        result["manual_reviews"] = [*result.get("manual_reviews", []), review]
+        result.update(effective_score=body.score, manual_review=review, review_required=False)
+        row.result, row.status, row.error, row.completed_at = result, "completed", None, now()
+        row.lease_owner, row.lease_until = None, None
+        audit(db, actor, "written.review", row.id, f"{body.score}/100: {body.reason}")
+        return submission_dict(row, include_code=True, selected=True)
+
+
+@router.get("/admin/overview")
+def overview(request: Request, actor=Depends(require_admin)):
+    with request.app.state.platform.sessions() as db:
+        assessments = db.scalars(select(Assessment).order_by(Assessment.created_at.desc())).all()
+        by_id = {a.id: a for a in assessments}
+        all_candidates = db.scalars(select(Candidate).order_by(Candidate.started_at.desc()).limit(10000)).all()
+        reports = batch_reports(db, all_candidates, by_id)
+        completed = [r for r in reports if r["status"] not in {"in_progress", "ready"}]
+        return {"stats": {"assessments": len(assessments), "live_assessments": sum(a.status == "published" for a in assessments),
+                          "candidates": len(reports), "in_progress": sum(r["status"] == "in_progress" for r in reports),
+                          "not_started": sum(r["status"] == "ready" for r in reports), "completed": len(completed),
+                          "average_score": round(sum(r["percentage"] for r in reports) / len(reports), 1) if reports else 0,
+                          "queued_jobs": db.scalar(select(func.count()).select_from(Submission).where(Submission.status.in_(["queued", "running"])))},
+                "assessments": [assessment_dict(db, a) for a in assessments], "recent_candidates": reports[:8]}
+
+
+@router.get("/admin/audit")
+def audit_log(request: Request, actor=Depends(require_admin)):
+    with request.app.state.platform.sessions() as db:
+        return [{k: getattr(row, k) for k in ("id", "actor_id", "action", "subject_id", "detail", "created_at")} for row in db.scalars(select(Audit).order_by(Audit.created_at.desc()).limit(500))]
