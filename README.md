@@ -173,7 +173,7 @@ disable C for that problem; the other three languages support any nesting.
 | `CODZO_MAX_PARALLEL_RUNS` | `4` | concurrent compile/run steps per judge process (match go-judge `-parallelism`) |
 | `CODZO_REVEAL_HIDDEN` | `0` | include hidden-test details in results |
 | `CODZO_SANDBOX_PARALLELISM` | `4` | (compose) go-judge `-parallelism` |
-| `CODZO_API_PORT` | `8077` | (compose) host port of the API |
+| `CODZO_API_PORT` | `8077` | (compose) host port for the frontend (legacy variable name) |
 
 ## Production notes
 

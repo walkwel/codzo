@@ -1,11 +1,3 @@
-# Build editor/application assets once; no CDN is required at runtime.
-FROM node:24-alpine AS frontend
-WORKDIR /build/frontend
-COPY frontend/package*.json ./
-RUN npm ci
-COPY frontend/ ./
-RUN npm run build
-
 FROM python:3.12-slim
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
@@ -16,7 +8,6 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 COPY codzo ./codzo
 COPY problems ./problems
-COPY --from=frontend /build/codzo/static/app ./codzo/static/app
 # /app/data/media holds proctoring snapshots; a new named volume inherits this owner.
 RUN mkdir -p /app/data/media && chown -R walkwel:walkwel /app/data
 

@@ -59,7 +59,7 @@ services:
   api:
     build:
       context: .
-      dockerfile: docker/api.Dockerfile
+      dockerfile: docker/backend.Dockerfile
     image: codzo/api:latest
     depends_on:
       database:
@@ -74,8 +74,6 @@ services:
       - ./problems:/app/problems:ro
       # Proctoring snapshots (admin-only); keep on a persistent, backed-up volume.
       - platform-media:/app/data/media
-    ports:
-      - '127.0.0.1:${CODZO_API_PORT:-8077}:8000'
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=3)"]
       interval: 10s
@@ -85,11 +83,24 @@ services:
     networks: [web, database, judge]
     restart: unless-stopped
 
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    image: codzo/frontend:latest
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${CODZO_API_PORT:-8077}:80'
+    networks: [web]
+    restart: unless-stopped
+
   worker:
     image: codzo/api:latest
     build:
       context: .
-      dockerfile: docker/api.Dockerfile
+      dockerfile: docker/backend.Dockerfile
     command: [python, -m, codzo.platform.worker]
     depends_on:
       api:

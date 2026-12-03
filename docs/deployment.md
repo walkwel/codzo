@@ -38,7 +38,7 @@ Docker Desktop on Windows or Docker Engine on a Linux host must be running. The 
 
 1. Copy `.env.example` to `.env`.
 2. Generate three independent secrets using `python -c "import secrets; print(secrets.token_urlsafe(32))"` and set `CODZO_DB_PASSWORD`, `CODZO_ADMIN_PASSWORD` and `CODZO_SANDBOX_TOKEN`. The database password must be URL-safe because the Compose database URL embeds it. The administrator account is created on first initialization; later changing the bootstrap environment is not a password reset.
-3. Set `CODZO_PUBLIC_ORIGIN` to the exact browser origin, including scheme and port. The sample uses `http://localhost:8077`; use that address consistently. Changing `CODZO_API_PORT` also requires updating the origin.
+3. Set `CODZO_PUBLIC_ORIGIN` to the exact browser origin, including scheme and port. The sample uses `http://localhost:8077`; use that address consistently. `CODZO_API_PORT` is the published frontend port (the variable name is retained for compatibility); changing it also requires updating the origin.
 4. Start and inspect services:
 
 ```powershell
@@ -47,7 +47,7 @@ docker compose ps
 docker compose logs --tail 100 api worker
 ```
 
-Compose waits for PostgreSQL readiness, then starts the API and finally workers. It stores application records and queue jobs in the named `platform-db` volume, and proctoring snapshots (administrator-only JPEGs) in the named `platform-media` volume mounted at `/app/data/media`. The sandbox and PostgreSQL have no host port. The API binds host loopback only; put an HTTPS reverse proxy on that host for external access. The API and worker image bundles Monaco and frontend assets so candidates do not depend on a public editor CDN.
+Compose builds separate backend and frontend images from `docker/backend.Dockerfile` and `docker/frontend.Dockerfile`. The frontend container serves the built application with Nginx and proxies API, documentation and playground requests to the private API container. The API waits for PostgreSQL readiness; the worker and frontend wait for the API health check. Application records and queue jobs persist in the named `platform-db` volume, and proctoring snapshots (administrator-only JPEGs) in `platform-media` mounted at `/app/data/media`. The sandbox, PostgreSQL and API have no host ports; the frontend binds host loopback only. Put an HTTPS reverse proxy on that host for external access. Monaco and other frontend assets are served from the frontend image, without a public editor CDN.
 
 Scale workers only after measuring load:
 

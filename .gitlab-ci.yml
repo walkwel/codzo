@@ -1,0 +1,90 @@
+stages:
+  - validate
+  - build
+  - deploy
+
+variables:
+  WORK_DIR: /var/www/gitlab/walkwel/walkwel-codzo/
+  REPO_NAME: walkwel-codzo
+
+python-tests:
+  stage: validate
+  image: python:3.12-slim
+  script:
+    - pip install --no-cache-dir -r requirements.txt pytest
+    - pytest -m "not sandbox" -q
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+build:
+  stage: build
+  script:
+    - |
+      set -euxo pipefail
+
+      echo "Running Sync with github from gitlab..."
+      if [ -z "${GITLAB_TOKEN-}" ]; then
+        echo "ERROR: GITLAB_TOKEN is unset or empty"
+        exit 1
+      fi
+      curl --request POST --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "http://gitlab.local/api/v4/projects/293/remote_mirrors/26/sync"
+
+      echo "Connecting to remote server to pull, build, and deploy..."
+      ssh -o StrictHostKeyChecking=no "$SSH_USER@$SSH_HOST" bash << SSHEOF
+      set -euxo pipefail
+
+      if [ ! -d "$WORK_DIR/.git" ]; then
+        echo "Repository not initialized. Initializing..."
+        mkdir -p "$WORK_DIR"
+        cd "$WORK_DIR"
+        git init
+        git remote add origin "https://oauth2:${GITHUB_PAT}@github.com/walkwel-php/${REPO_NAME}.git"
+        git fetch origin
+        git checkout -b main origin/main || git checkout main
+      else
+        echo "Repository exists. Pulling latest code from main branch..."
+        cd "$WORK_DIR"
+        git remote set-url origin "https://oauth2:${GITHUB_PAT}@github.com/walkwel-php/${REPO_NAME}.git"
+        git fetch origin
+        git checkout main
+        git pull origin main
+      fi
+
+      cd "$WORK_DIR"
+      echo "Building application images..."
+      docker compose --env-file ./.env build frontend api worker sandbox
+      SSHEOF
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+deploy:
+  stage: deploy
+  script:
+    - |
+      set -euxo pipefail
+
+      ssh -o StrictHostKeyChecking=no "$SSH_USER@$SSH_HOST" bash << SSHEOF
+      set -euxo pipefail
+
+      cd "$WORK_DIR"
+      echo "Starting the updated application services..."
+      docker compose --env-file ./.env up -d frontend api worker sandbox
+
+      echo "Waiting for the API container to be ready..."
+      for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        if docker compose exec -T api python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=3)" >/dev/null 2>&1 \
+          && docker compose exec -T frontend wget -q -O /dev/null http://127.0.0.1/; then
+          echo "Frontend and API are ready"
+          exit 0
+        fi
+        sleep 5
+      done
+
+      echo "ERROR: API did not become ready"
+      docker compose logs --tail 100 frontend api worker
+      exit 1
+      SSHEOF
+  environment:
+    name: production
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'

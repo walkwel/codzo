@@ -50,8 +50,10 @@ autosave restoration, language switching and mobile enrollment.
 
 ## Packaged application and PostgreSQL checks
 
-The multi-stage `docker/api.Dockerfile` built successfully using Node 24 and
-Python 3.12. A disposable application container passed the UI response,
+The previous multi-stage `docker/api.Dockerfile` built successfully using Node 24 and
+Python 3.12. The current deployment builds separate frontend and backend images
+from `docker/frontend.Dockerfile` and `docker/backend.Dockerfile`. A disposable
+application container passed the UI response,
 administrator sign-in, assessment creation and publication, enrollment, durable
 queue execution through the real Python sandbox, hidden-test redaction, a
 100-point report and finalization. The container was removed afterward.
