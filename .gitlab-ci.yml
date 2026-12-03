@@ -1,20 +1,10 @@
 stages:
-  - validate
   - build
   - deploy
 
 variables:
   WORK_DIR: /var/www/gitlab/walkwel/walkwel-codzo/
   REPO_NAME: walkwel-codzo
-
-python-tests:
-  stage: validate
-  image: python:3.12-slim
-  script:
-    - pip install --no-cache-dir -r requirements.txt pytest
-    - pytest -m "not sandbox" -q
-  rules:
-    - if: '$CI_COMMIT_BRANCH == "main"'
 
 build:
   stage: build
@@ -51,6 +41,9 @@ build:
       fi
 
       cd "$WORK_DIR"
+      echo "Running the non-sandbox test suite in Docker..."
+      docker compose --env-file ./.env --profile test run --build --rm test
+
       echo "Building application images..."
       docker compose --env-file ./.env build frontend api worker sandbox
       SSHEOF

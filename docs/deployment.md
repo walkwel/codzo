@@ -47,7 +47,13 @@ docker compose ps
 docker compose logs --tail 100 api worker
 ```
 
-Compose builds separate backend and frontend images from `docker/backend.Dockerfile` and `docker/frontend.Dockerfile`. The frontend container serves the built application with Nginx and proxies API, documentation and playground requests to the private API container. The API waits for PostgreSQL readiness; the worker and frontend wait for the API health check. Application records and queue jobs persist in the named `platform-db` volume, and proctoring snapshots (administrator-only JPEGs) in `platform-media` mounted at `/app/data/media`. The sandbox, PostgreSQL and API have no host ports; the frontend binds host loopback only. Put an HTTPS reverse proxy on that host for external access. Monaco and other frontend assets are served from the frontend image, without a public editor CDN.
+To run the non-sandbox tests without installing Python on the host, use the test image:
+
+```powershell
+docker compose --profile test run --build --rm test
+```
+
+Compose builds separate backend, frontend and test images from `docker/backend.Dockerfile`, `docker/frontend.Dockerfile` and `docker/test.Dockerfile`. The frontend container serves the built application with Nginx and proxies API, documentation and playground requests to the private API container. The API waits for PostgreSQL readiness; the worker and frontend wait for the API health check. Application records and queue jobs persist in the named `platform-db` volume, and proctoring snapshots (administrator-only JPEGs) in `platform-media` mounted at `/app/data/media`. The sandbox, PostgreSQL and API have no host ports; the frontend binds host loopback only. Put an HTTPS reverse proxy on that host for external access. Monaco and other frontend assets are served from the frontend image, without a public editor CDN.
 
 Scale workers only after measuring load:
 

@@ -115,6 +115,13 @@ services:
     restart: unless-stopped
     stop_grace_period: 60s
 
+  test:
+    profiles: [test]
+    build:
+      context: .
+      dockerfile: docker/test.Dockerfile
+    image: codzo/test:latest
+
 volumes:
   platform-db:
   platform-media:

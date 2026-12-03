@@ -33,6 +33,16 @@ New-Item -ItemType Directory -Path data -Force
 .\.venv\Scripts\python.exe -m pytest -m 'not sandbox' -q --basetemp D:/codzo/data/pytest-final
 ```
 
+On a Docker host, run the same non-sandbox suite without installing Python on
+the host:
+
+```powershell
+docker compose --profile test run --build --rm test
+```
+
+The GitLab build job uses this test container before building and deploying the
+application images.
+
 The existing `tests/test_sandbox.py` is a separate real go-judge test suite.
 Its 15 tests passed against the running sandbox, and five additional real
 snapshot/import sandbox tests passed. These cover the retained compiler and
