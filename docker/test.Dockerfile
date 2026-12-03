@@ -10,4 +10,4 @@ COPY tests ./tests
 COPY docs ./docs
 
 ENV CODZO_PROBLEMS_DIR=/app/problems
-CMD ["pytest", "-m", "not sandbox", "-q"]
+CMD ["python", "-m", "pytest", "-m", "not sandbox", "-q"]
