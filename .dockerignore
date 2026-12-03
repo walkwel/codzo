@@ -9,8 +9,6 @@
 .pytest-*
 .test-tmp
 .artifacts
-tests
-docs
 .env
 .env.*
 data
