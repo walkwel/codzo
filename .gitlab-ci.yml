@@ -1,6 +1,7 @@
 stages:
   - build
   - deploy
+  - cleanup
 
 variables:
   WORK_DIR: /var/www/gitlab/walkwel/walkwel-codzo/
@@ -79,5 +80,25 @@ deploy:
       SSHEOF
   environment:
     name: production
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+cleanup:
+  stage: cleanup
+  script:
+    - |
+      set -euxo pipefail
+
+      ssh -o StrictHostKeyChecking=no "$SSH_USER@$SSH_HOST" bash << SSHEOF
+      set -euxo pipefail
+
+      cd "$WORK_DIR"
+      echo "Removing leftover test containers and image..."
+      docker compose --env-file ./.env --profile test rm --stop --force test
+      docker image rm codzo/test:latest
+
+      echo "Pruning unused Codzo images..."
+      docker image prune --all --force --filter "label=com.walkwel.codzo.managed=true"
+      SSHEOF
   rules:
     - if: '$CI_COMMIT_BRANCH == "main"'

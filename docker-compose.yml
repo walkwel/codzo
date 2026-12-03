@@ -42,7 +42,10 @@ services:
 
   # Privileged executor: keep private; use a dedicated judge host in production.
   sandbox:
-    build: ./sandbox
+    build:
+      context: ./sandbox
+      labels:
+        com.walkwel.codzo.managed: "true"
     image: codzo/sandbox:latest
     privileged: true
     shm_size: 1gb
@@ -60,6 +63,8 @@ services:
     build:
       context: .
       dockerfile: docker/backend.Dockerfile
+      labels:
+        com.walkwel.codzo.managed: "true"
     image: codzo/api:latest
     depends_on:
       database:
@@ -87,6 +92,8 @@ services:
     build:
       context: .
       dockerfile: docker/frontend.Dockerfile
+      labels:
+        com.walkwel.codzo.managed: "true"
     image: codzo/frontend:latest
     depends_on:
       api:
@@ -101,6 +108,8 @@ services:
     build:
       context: .
       dockerfile: docker/backend.Dockerfile
+      labels:
+        com.walkwel.codzo.managed: "true"
     command: [python, -m, codzo.platform.worker]
     depends_on:
       api:
@@ -120,7 +129,10 @@ services:
     build:
       context: .
       dockerfile: docker/test.Dockerfile
+      labels:
+        com.walkwel.codzo.managed: "true"
     image: codzo/test:latest
+    network_mode: none
 
 volumes:
   platform-db:
