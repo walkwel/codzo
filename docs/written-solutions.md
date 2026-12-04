@@ -56,6 +56,19 @@ Every failure stores a precise diagnostic (for example `insufficient_quota`, an 
 
 An absent key/model leaves saved answers blocked pending configuration, without spending the retry budget. Once configured and restarted, workers promote them automatically. Rejected credentials, project permissions or an unsupported saved grading policy require administrator attention and an explicit retry or human review. Such failures never award zero automatically. Monitor pending age, failed counts and provider rate limits throughout the round. Increase written concurrency only within your OpenAI project limits and after a realistic completion-burst rehearsal.
 
+### Many candidates finishing together (one model for everyone)
+
+Every written answer waits in the database queue until it is graded, however long that takes; nothing is lost if the provider slows down, a worker restarts or the round ends with hundreds of answers at once. The workers pace themselves to what the single model accepts:
+
+- **Adaptive concurrency.** `CODZO_WRITTEN_WORKER_CONCURRENCY` is the maximum. A rate-limit response (HTTP 429) halves the requests in flight, a timeout or server error removes one, and each full round of successful gradings adds one back. The workers settle at what the provider accepts instead of retrying into its limit.
+- **One pause for every worker process.** The provider's `Retry-After` is recorded in the database, so every worker process waits for it, not only the one that was refused.
+- **Optional cap.** `CODZO_WRITTEN_MAX_REQUESTS_PER_MINUTE` (default none) limits requests per minute across all workers, for a project with a known requests-per-minute limit.
+- **Cheap when idle.** Idle workers look for work with a plain read and poll less often, so an empty grading queue never competes with candidates' saves during the test.
+
+A simulated burst of 600 answers finishing at the same moment, against one provider that refuses more than six concurrent requests, graded all 600 with no failures; the provider refused 25 requests (the previous fixed eight lanes drew 160 refusals for the same work), transient errors were retried, and rate-limit waits never used up an answer's attempts.
+
+The **Written-answer grading** panel shows the pace (answers graded in the last ten minutes and, at that pace, the time left), the parallel requests currently in use and any pause the provider asked for.
+
 ## Deployment and data handling
 
 Configure these values in the API and worker environment; never use frontend `VITE_` variables for secrets:
@@ -68,6 +81,8 @@ CODZO_WRITTEN_TIMEOUT_SECONDS=90
 CODZO_WRITTEN_MAX_OUTPUT_TOKENS=6000
 CODZO_WRITTEN_MAX_ATTEMPTS=5
 CODZO_WRITTEN_GRADE_DELAY_SECONDS=90
+# Optional: a requests-per-minute ceiling shared by every worker (default: none).
+# CODZO_WRITTEN_MAX_REQUESTS_PER_MINUTE=60
 ```
 
 For a drive of 300–500 candidates, eight parallel requests and grading during the test usually leave only the last few minutes of answers to grade after the round ends. Check your OpenAI project's rate limits before raising concurrency further.

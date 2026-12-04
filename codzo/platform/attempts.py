@@ -29,7 +29,7 @@ from .database import Assessment, Candidate, IntegrityEvent, Presence, ResponseC
 logger = logging.getLogger(__name__)
 
 ROUND_KEYS = ("aptitude", "coding")
-ROUND_TITLES = {"aptitude": "Aptitude & reasoning", "coding": "Coding"}
+ROUND_TITLES = {"aptitude": "Aptitude & Technical questionnaire ", "coding": "Coding"}
 # A finished round leads to a short introduction screen; the next round starts on
 # the candidate's click or automatically after this many seconds.
 TRANSITION_SECONDS = 60

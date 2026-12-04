@@ -328,6 +328,13 @@
     radial-gradient(800px 380px at 8% -4%, rgb(199 150 53 / 7%), transparent 60%),
     var(--canvas);
 }
+/* Dialogs opened from a page live inside this column's own stacking context,
+   which paints below the fixed sidebar (z-index 20): between 801 and 1279 px a
+   wide dialog slid under it. While a dialog is open, lift the column above the
+   sidebar so the dialog and its backdrop cover everything, like every dialog. */
+.admin-main:has(.modal-backdrop, .studio-layer) {
+  z-index: 21;
+}
 .admin-main::before {
   content: "";
   position: absolute;
@@ -417,22 +424,22 @@
   padding: 34px 36px 40px;
 }
 /* Staggered page entrance; dialogs rendered here keep their own motion. */
-.admin-content > *:not(.modal-backdrop) {
+.admin-content > *:not(.modal-backdrop, .studio-layer) {
   animation: rise 0.55s var(--ease-out) backwards;
 }
-.admin-content > *:nth-child(2):not(.modal-backdrop) {
+.admin-content > *:nth-child(2):not(.modal-backdrop, .studio-layer) {
   animation-delay: 0.04s;
 }
-.admin-content > *:nth-child(3):not(.modal-backdrop) {
+.admin-content > *:nth-child(3):not(.modal-backdrop, .studio-layer) {
   animation-delay: 0.08s;
 }
-.admin-content > *:nth-child(4):not(.modal-backdrop) {
+.admin-content > *:nth-child(4):not(.modal-backdrop, .studio-layer) {
   animation-delay: 0.12s;
 }
-.admin-content > *:nth-child(5):not(.modal-backdrop) {
+.admin-content > *:nth-child(5):not(.modal-backdrop, .studio-layer) {
   animation-delay: 0.16s;
 }
-.admin-content > *:nth-child(n + 6):not(.modal-backdrop) {
+.admin-content > *:nth-child(n + 6):not(.modal-backdrop, .studio-layer) {
   animation-delay: 0.2s;
 }
 

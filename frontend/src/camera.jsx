@@ -54,9 +54,9 @@ function Preview({ stream }) {
 
 // variant "panel" sits in a round's dark side rail; "chip" sits in the header
 // on narrow layouts where the rail is hidden. Hiding the preview never stops
-// the camera: snapshots keep their own stream. With an optional camera
-// ("when available") a camera that stopped can be turned on again from the
-// panel; it never locks the test.
+// the camera: snapshots keep their own stream. With an optional camera a
+// camera that stopped can be turned on again from the panel; it never locks
+// the test.
 export function CameraDock({ required, optional = false, variant = "panel" }) {
   const view = useSecure();
   const { hidden } = useStore();

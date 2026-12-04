@@ -58,8 +58,8 @@ class ClientInfo(StrictModel):
     keyboard_lock: bool = False
     displays_extended: bool | None = None
     camera_ready: bool = False
-    # Why the camera is off when the policy only asks for it when available
-    # ("No camera was found", "Camera access is blocked"); shown to administrators.
+    # Why the camera is off when it is optional ("No camera was found", "The camera
+    # was not turned on"); shown to administrators.
     camera_issue: str | None = Field(default=None, max_length=160)
     screen_surface: str | None = Field(default=None, max_length=20)
     screen_width: int | None = Field(default=None, ge=0, le=20000)
@@ -71,7 +71,8 @@ class Consents(StrictModel):
     lockdown: bool = False
     camera: bool = False
     screen: bool = False
-    # "This computer has no working camera": continue without it (optional camera only).
+    # Sent when a candidate starts without an optional camera. Earlier releases
+    # required it; it is accepted (and recorded with the consent) but never needed.
     no_camera: bool = False
 
 
@@ -220,7 +221,7 @@ def _breaking_state(policy: dict, secure: SecureState) -> str | None:
 
 def _camera_view(c: Candidate, a: Assessment, presence_state: dict | None = None) -> dict:
     """How the camera applies to one candidate: its mode, whether it was used at the
-    start, and (for "when available" or an exemption) why it was not."""
+    start, and (for an optional camera or an exemption) why it was not."""
     policy = lifecycle.candidate_policy(c, a)
     state = c.attempt_state or {}
     consent = state.get("consent") or {}
@@ -258,8 +259,9 @@ def start(request: Request, body: StartBody, candidate_id=Depends(require_candid
             raise HTTPException(409, "This assessment is no longer available to start")
         policy = lifecycle.candidate_policy(c, a)
         client = body.client
-        # An optional camera is used when it works and the candidate consents; otherwise
-        # the candidate confirms the computer has none (or the placement team allowed it).
+        # A camera is used only when it works and the candidate consents to photos. An
+        # optional camera (the default) is the candidate's choice: starting without it
+        # needs no declaration. Only a required camera blocks the start.
         camera_used = client.camera_ready and body.consents.camera
         problems = []
         if not body.accept or not body.consents.rules:
@@ -268,8 +270,6 @@ def start(request: Request, body: StartBody, candidate_id=Depends(require_candid
             problems.append("Allow the secure full-screen window to start.")
         if policy["camera"] == "required" and not camera_used:
             problems.append("Allow camera access; your camera is required for this assessment.")
-        if policy["camera"] == "optional" and not camera_used and not policy.get("camera_exempt") and not body.consents.no_camera:
-            problems.append("Turn on your camera, or confirm that this computer has no working camera.")
         if policy["screen"] == "required" and not (body.consents.screen and client.screen_surface == "monitor"):
             problems.append("Share your entire screen (not a window or tab) to start.")
         if policy["single_monitor"] and client.displays_extended is True:
@@ -299,9 +299,10 @@ def start(request: Request, body: StartBody, candidate_id=Depends(require_candid
                                f"{client.browser or 'Browser'} on {client.platform or 'unknown OS'}; keyboard lock {'on' if client.keyboard_lock else 'unavailable'}",
                                severity="info")
         if policy["camera"] == "optional" and not camera_used:
+            # Allowed by the policy, so it is information for the timeline, not a flag.
             exempt = bool(policy.get("camera_exempt"))
-            reason = "allowed by the placement team" if exempt else (client.camera_issue or "no working camera on this computer")
-            lifecycle.record_event(db, c.id, "camera_unavailable", f"Started without a camera: {reason}", severity="info" if exempt else "medium")
+            reason = "allowed by the placement team" if exempt else (client.camera_issue or "the camera was not turned on (optional)")
+            lifecycle.record_event(db, c.id, "camera_unavailable", f"Started without a camera: {reason}", severity="info")
         return attempt_dict(request, db, c, a)
 
 

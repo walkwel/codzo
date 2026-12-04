@@ -16,7 +16,10 @@ import {
   List,
   Maximize2,
   MessageSquareWarning,
+  Minimize2,
   MonitorUp,
+  Pause,
+  Play,
   RefreshCw,
   RotateCcw,
   Send,
@@ -45,7 +48,7 @@ const SEVERITY_TONE = { high: "rose", medium: "amber", low: "blue", info: "gray"
 // The assessment's camera rule, least to most strict (the server enforces the order).
 const CAMERA_RULES = [
   ["off", "Not included", "No camera check and no photos. Everyone starts without a camera."],
-  ["optional", "When available", "Computers with a working camera use it. Candidates without one confirm it and start; you see who."],
+  ["optional", "Optional", "Candidates may turn on their camera for photos, or start without it; you see who started without one."],
   ["required", "Required", "A working camera is needed to start, unless you allow a candidate here. A camera that stops opens the countdown."],
 ];
 const CAMERA_TITLE = Object.fromEntries(CAMERA_RULES.map(([key, title]) => [key, title]));
@@ -288,7 +291,7 @@ function CameraBar({ policy, counts, candidates, onOpen }) {
           early > 0 && `${plural(early, "roll number")} allowed before joining`,
         ]
       : rule === "optional"
-        ? [without ? `${plural(without, "candidate")} started without a camera` : "Used on computers with a working camera"]
+        ? [without ? `${plural(without, "candidate")} started without a camera` : "Candidates may use a camera; nobody needs one to start"]
         : ["Candidates start without a camera; no photos are taken"];
   return (
     <section className={`camera-bar ${rule} ${waiting ? "alert" : ""}`}>
@@ -664,7 +667,9 @@ function CandidateMonitor({ candidateId, onClose, onChanged }) {
         : cam.missing
           ? cam.exempt
             ? "Allowed to continue without a camera"
-            : "Started without a working camera"
+            : cam.mode === "optional"
+              ? "Started without the camera (optional)"
+              : "Started without a working camera"
           : "No camera snapshot yet";
   const cameraFact =
     cam.mode === "off"
@@ -674,11 +679,11 @@ function CandidateMonitor({ candidateId, onClose, onChanged }) {
         : cam.waiting
           ? `Required · can't start: ${cam.check?.issue || "no working camera"}`
           : cam.used === false
-            ? `When available · not available${cam.issue ? `: ${cam.issue}` : ""}`
+            ? `Optional · not used${cam.issue ? `: ${cam.issue}` : ""}`
             : cam.mode === "optional"
               ? cam.used
-                ? "When available · in use"
-                : "When available"
+                ? "Optional · in use"
+                : "Optional"
               : "Required";
   return (
     <Modal wide title={c.name} description={`${c.roll_number} · ${c.course} · ${c.set_name}`} onClose={onClose}>
@@ -963,6 +968,94 @@ function CandidateMonitor({ candidateId, onClose, onChanged }) {
 const statusTone = (status) =>
   status === "in_progress" ? "blue" : FINISHED.has(status) ? (status === "completed" ? "green" : "rose") : "gray";
 
+const COMPACTION_TITLE = {
+  running: "Compressing now",
+  waiting: "On",
+  halted: "Halted",
+  paused: "Paused",
+  off: "Off",
+  unsupported: "Unavailable",
+};
+
+// Background compression of every assessment's snapshots: a separate low-priority
+// process re-encodes them every few minutes. A failure halts it until resumed here.
+function CompressionStatus({ onChanged }) {
+  const { data, reload } = useData("/admin/snapshot-compaction", 10000);
+  const [busy, setBusy] = useState(""),
+    [failure, setFailure] = useState("");
+  if (!data) return null;
+  const act = async (action) => {
+    setBusy(action);
+    setFailure("");
+    try {
+      await api(`/admin/snapshot-compaction/${action}`, { method: "POST" });
+      await reload();
+      onChanged?.();
+    } catch (e) {
+      setFailure(e.message);
+    } finally {
+      setBusy("");
+    }
+  };
+  const last = data.last_result || {};
+  const description =
+    data.status === "halted"
+      ? `Stopped after a problem: ${data.halted_reason}. Snapshots stay exactly as they are; nothing is compressed until you resume.`
+      : data.status === "paused"
+        ? "Paused by an administrator. New snapshots are kept at full size until it is resumed."
+        : data.status === "off"
+          ? "Turned off on this server (CODZO_MEDIA_COMPACTION=off)."
+          : data.status === "unsupported"
+            ? "This server cannot compress images: the image library (Pillow) is not installed."
+            : data.status === "running"
+              ? "A separate low-priority process is compressing snapshots; it never slows down candidates."
+              : last.status === "busy"
+                ? `Postponed: ${last.reason}. It runs again once the server is quiet.`
+                : `Every ${data.interval_minutes} minutes, a separate low-priority process re-encodes new snapshots. Originals are replaced only after verification.`;
+  return (
+    <section className={`compaction ${data.status} ${last.status === "busy" && data.status === "waiting" ? "deferred" : ""}`} aria-label="Background compression">
+      <span className="compaction-icon">
+        <Minimize2 size={18} />
+      </span>
+      <div className="compaction-copy">
+        <b>Background compression · {COMPACTION_TITLE[data.status] || data.status}</b>
+        <small>{description}</small>
+        <span className="compaction-facts">
+          <span>
+            <b>{formatBytes(data.bytes_saved)}</b> saved
+          </span>
+          <span>
+            <b>{data.compressed.toLocaleString()}</b> compressed
+          </span>
+          <span>
+            <b>{data.pending.toLocaleString()}</b> waiting
+          </span>
+          {data.last_finished_at && <span>Last run <Ago at={data.last_finished_at} /></span>}
+        </span>
+        {failure && <Alert>{failure}</Alert>}
+      </div>
+      <div className="compaction-actions">
+        {data.status === "halted" ? (
+          <Button variant="secondary" icon={RotateCcw} busy={busy === "resume"} onClick={() => act("resume")}>
+            Resume compression
+          </Button>
+        ) : data.status === "waiting" || data.status === "paused" ? (
+          <>
+            <Button variant="secondary" icon={Play} busy={busy === "run"} disabled={Boolean(busy)} onClick={() => act("run")}>
+              {data.status === "paused" ? "Resume" : "Run now"}
+            </Button>
+            {data.status === "waiting" && (
+              <Button variant="ghost" icon={Pause} busy={busy === "pause"} disabled={Boolean(busy)} onClick={() => act("pause")}>
+                Pause
+              </Button>
+            )}
+          </>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
 // Bulk clean-up for a large drive: delete the snapshots of candidates whose
 // attempts have finished. Anyone still working keeps theirs; reports, scores and
 // integrity timelines are never deleted.
@@ -1033,6 +1126,7 @@ function SnapshotCleanup({ assessmentId, title, onClose, onChanged }) {
         )
       ) : (
         <div className="cleanup">
+          <CompressionStatus onChanged={reload} />
           <div className="cleanup-summary">
             <div>
               <small>Stored for this assessment</small>
@@ -1141,8 +1235,8 @@ const ruleEffect = (from, to) =>
     ? "Everyone continues without a camera: candidates on the ready page start without one, and candidates already working stop sending photos."
     : to === "optional"
       ? from === "required"
-        ? "Candidates without a working camera confirm it and start, and anyone in a camera countdown continues at once."
-        : "Candidates who have not started are asked to turn on their camera if their computer has one."
+        ? "Nobody needs a camera to start any more, and anyone in a camera countdown continues at once. Cameras already on keep taking photos."
+        : "Candidates who have not started can turn on their camera for photos if they want to; nobody needs one to start."
       : "Every candidate will need a working camera to start. Nobody has started yet, so nobody is interrupted.";
 
 // Roll numbers pasted from a spreadsheet or a message, each once, as joining stores them.
@@ -1440,7 +1534,7 @@ function CameraAccess({ assessmentId, title, initialTab, onClose, onChanged }) {
               {data.camera === "optional" ? <Camera size={18} /> : <CameraOff size={18} />}
               <span>
                 {data.camera === "optional"
-                  ? "With “When available”, candidates without a working camera confirm it on the ready page and start by themselves, so nobody waits for you. The live monitor marks who started without one."
+                  ? "With “Optional”, candidates decide on the ready page whether to turn on their camera and start by themselves, so nobody waits for you. The live monitor marks who started without one. Choose “Required” to make the camera strict."
                   : "The camera is not part of this assessment, so nobody needs to be allowed. Candidates start without a camera check."}
               </span>
             </div>

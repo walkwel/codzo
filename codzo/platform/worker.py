@@ -1,4 +1,20 @@
-"""Durable evaluation workers. Run separately with ``python -m codzo.platform.worker``."""
+"""Durable evaluation workers. Run separately with ``python -m codzo.platform.worker``.
+
+Written answers are graded by one external model, so their lanes are paced to what
+the provider accepts, across every worker process:
+
+- adaptive concurrency: a rate-limit response halves the calls in flight, a
+  timeout or server error removes one, and a run of successes adds one back, up
+  to ``CODZO_WRITTEN_WORKER_CONCURRENCY``;
+- a rate-limit pause is shared through the database, so every process waits for
+  the provider's ``Retry-After`` instead of each one rediscovering the limit;
+- an optional shared cap, ``CODZO_WRITTEN_MAX_REQUESTS_PER_MINUTE``;
+- waits imposed by rate limits never consume an answer's retry budget, and every
+  answer stays queued in the database until it is graded, however long that takes.
+
+Idle lanes first look for work with a plain read, so an empty queue never takes
+the database write lock (which SQLite shares with every candidate's saves).
+"""
 from __future__ import annotations
 
 import asyncio
@@ -16,11 +32,19 @@ from ..config import Settings
 from ..judge import Judge
 from ..problems import ProblemStore
 from ..sandbox import GoJudge
-from .database import Assessment, Candidate, Database, ResponseChoice, Submission, now
+from .database import (Assessment, Candidate, Database, MaintenanceTask, ResponseChoice, Submission, Throttle, maintenance_state,
+                       now)
 from .router import activate_written, candidate_context, ensure_problem, get_snapshot_problem, release_written_early, written_configured
 from .written_grading import WrittenGrader, WrittenGradingError, WrittenGradingUnavailable
 
 logger = logging.getLogger(__name__)
+
+# Shared state of the written-grading provider: ``next_run_at`` is the end of a rate
+# limit pause every process honours; ``last_result`` holds the latest pace report.
+PROVIDER_STATE = "written_provider"
+# A candidate whose waiting answers could not be promoted is not re-locked for this long.
+PROMOTE_REST_SECONDS = 15.0
+PACE_REPORT_SECONDS = 20.0
 
 
 def _int_setting(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -46,6 +70,17 @@ def written_grade_delay() -> float | None:
         return 90.0
 
 
+def written_requests_per_minute() -> int:
+    """Optional cap on provider requests per minute, shared by every worker (0: none)."""
+    return _int_setting("CODZO_WRITTEN_MAX_REQUESTS_PER_MINUTE", 0, 0, 100_000)
+
+
+def eligible(timestamp: float):
+    """Jobs a worker may claim: queued and past any retry wait, or running on an expired lease."""
+    return or_(and_(Submission.status == "queued", or_(Submission.lease_until.is_(None), Submission.lease_until <= timestamp)),
+               and_(Submission.status == "running", Submission.lease_until < timestamp))
+
+
 class EvaluationWorkers:
     def __init__(self, app):
         self.app = app
@@ -59,6 +94,13 @@ class EvaluationWorkers:
         self.written_max_attempts = _int_setting("CODZO_WRITTEN_MAX_ATTEMPTS", 5, 1, 12)
         self.timeout = _int_setting("CODZO_JOB_TIMEOUT_SECONDS", 900, 30, 3600)
         self.provider_cooldown_until = 0.0
+        # Adaptive pacing of provider calls (additive increase, multiplicative decrease).
+        self.written_allowed = self.written_concurrency
+        self.written_active = 0
+        self.written_streak = 0
+        self.written_lowest = self.written_concurrency
+        self._promote_rest: dict[str, float] = {}
+        self._pace_reported = 0.0
         self.tasks = []
         self.stopping = False
 
@@ -74,19 +116,93 @@ class EvaluationWorkers:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
 
+    # ---------------------------------------------------------------- pacing
+
+    def written_succeeded(self):
+        self.written_streak += 1
+        if self.written_allowed < self.written_concurrency and self.written_streak >= self.written_allowed:
+            self.written_allowed += 1
+            self.written_streak = 0
+
+    def written_throttled(self):
+        """The provider said "too many requests": halve the calls in flight."""
+        self.written_allowed = max(1, self.written_allowed // 2)
+        self.written_streak = 0
+        self.written_lowest = min(self.written_lowest, self.written_allowed)
+
+    def written_strained(self):
+        """A timeout or server error: one call fewer in flight."""
+        self.written_allowed = max(1, self.written_allowed - 1)
+        self.written_streak = 0
+        self.written_lowest = min(self.written_lowest, self.written_allowed)
+
+    def pause_provider(self, until: float, reason: str):
+        """Every worker process waits until ``until`` before calling the provider again."""
+        self.provider_cooldown_until = max(self.provider_cooldown_until, until)
+        with self.database.sessions.begin() as db:
+            if self.database.is_sqlite:
+                db.execute(text("BEGIN IMMEDIATE"))
+            state = maintenance_state(db, PROVIDER_STATE)
+            state.next_run_at = max(state.next_run_at or 0.0, until)
+            totals = dict(state.totals or {})
+            totals["rate_limited"] = int(totals.get("rate_limited", 0)) + 1
+            state.totals = totals
+            state.last_result = {**(state.last_result or {}), "reason": (reason or "")[:300], "paused_at": now()}
+            state.updated_at = now()
+
+    def report_pace(self):
+        """Publish this process's pacing for the administrator's grading panel."""
+        with self.database.sessions.begin() as db:
+            if self.database.is_sqlite:
+                db.execute(text("BEGIN IMMEDIATE"))
+            state = maintenance_state(db, PROVIDER_STATE)
+            state.last_result = {**(state.last_result or {}), "pace": {
+                "allowed": self.written_allowed, "max": self.written_concurrency, "in_flight": self.written_active,
+                "updated_at": now()}}
+            state.updated_at = now()
+
+    def _request_slot(self, db, timestamp: float, cap: int) -> bool:
+        """Take one of this minute's provider requests (shared by every process)."""
+        from sqlalchemy.dialects.postgresql import insert as postgres_insert
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+        insert = sqlite_insert if self.database.is_sqlite else postgres_insert
+        window = int(timestamp // 60)
+        db.execute(insert(Throttle).values(key="written_provider_rpm", window=window, count=0).on_conflict_do_nothing(index_elements=["key"]))
+        slot = db.scalar(select(Throttle).where(Throttle.key == "written_provider_rpm").with_for_update())
+        if slot.window != window:
+            slot.window, slot.count = window, 0
+        if slot.count >= cap:
+            return False
+        slot.count += 1
+        return True
+
+    # ---------------------------------------------------------------- written answers
+
+    def grading_may_resume(self) -> bool:
+        """Whether answers blocked on configuration could move on now."""
+        grader = getattr(self.app.state, "written_grader", None)
+        if grader is None:
+            return False
+        from .written_grading import _key
+        return bool(_key()) or bool(grader.configured())
+
     def promote_written(self):
         # Read identifiers first, then lock Assessment and Candidate in the same
         # order as saves/extensions. A deadline race therefore has one winner.
         timestamp = now()
         delay = written_grade_delay()
         finished = or_(Candidate.finalized_at.is_not(None), Candidate.deadline <= timestamp, Assessment.status != "published")
-        waiting = Submission.status.in_(["awaiting_finish", "blocked_config"])
+        # Answers blocked on configuration are only worth a look once grading could run.
+        waiting = Submission.status.in_(["awaiting_finish", "blocked_config"] if self.grading_may_resume() else ["awaiting_finish"])
         ready = finished if delay is None else or_(finished, and_(Submission.status == "awaiting_finish", Submission.created_at <= timestamp - delay))
+        self._promote_rest = {cid: until for cid, until in self._promote_rest.items() if until > timestamp}
+        query = (select(Submission.candidate_id).join(Candidate, Candidate.id == Submission.candidate_id)
+                 .join(Assessment, Assessment.id == Candidate.assessment_id)
+                 .where(Submission.kind == "written", waiting, ready))
+        if self._promote_rest:
+            query = query.where(Submission.candidate_id.not_in(list(self._promote_rest)))
         with self.database.sessions() as db:
-            ids = db.scalars(select(Submission.candidate_id).join(Candidate, Candidate.id == Submission.candidate_id)
-                             .join(Assessment, Assessment.id == Candidate.assessment_id)
-                             .where(Submission.kind == "written", waiting, ready)
-                             .distinct().limit(50)).all()
+            ids = db.scalars(query.distinct().limit(50)).all()
         for candidate_id in ids:
             with self.database.sessions.begin() as db:
                 c, a = candidate_context(db, candidate_id, lock=True)
@@ -94,6 +210,20 @@ class EvaluationWorkers:
                 activate_written(db, c, a, configured)
                 if delay is not None:
                     release_written_early(db, c, a, configured, timestamp - delay)
+                # `dirty` is optimistic (a no-op assignment counts); is_modified compares values.
+                if not db.new and not any(db.is_modified(item) for item in db.dirty):
+                    # Nothing could move (a resuming attempt, grading not set up): rest it.
+                    self._promote_rest[candidate_id] = timestamp + PROMOTE_REST_SECONDS
+
+    # ---------------------------------------------------------------- claiming
+
+    def work_waiting(self, kind, timestamp: float) -> bool:
+        """A plain read (no lock): is anything claimable at all?"""
+        query = select(Submission.id).where(eligible(timestamp))
+        if kind:
+            query = query.where(Submission.kind == kind)
+        with self.database.sessions() as db:
+            return db.scalar(query.limit(1)) is not None
 
     def claim(self, kind=None, promote=True):
         timestamp = now()
@@ -104,12 +234,12 @@ class EvaluationWorkers:
             # running the same sweep; direct callers still promote first.
             if promote:
                 self.promote_written()
+        if not self.work_waiting(kind, timestamp):
+            return None
         with self.database.sessions.begin() as db:
             if self.database.is_sqlite:
                 db.execute(text("BEGIN IMMEDIATE"))
-            eligible = or_(and_(Submission.status == "queued", or_(Submission.lease_until.is_(None), Submission.lease_until <= timestamp)),
-                           and_(Submission.status == "running", Submission.lease_until < timestamp))
-            q = select(Submission).where(eligible).order_by(Submission.created_at).limit(1)
+            q = select(Submission).where(eligible(timestamp)).order_by(Submission.created_at).limit(1)
             if kind:
                 q = q.where(Submission.kind == kind)
             if not self.database.is_sqlite:
@@ -123,6 +253,15 @@ class EvaluationWorkers:
                 row.diagnostic = (row.diagnostic or "") + f" Gave up after {row.attempts} attempts (lease expired or worker stopped)."
                 row.lease_owner, row.lease_until = None, None
                 return None
+            if row.kind == "written":
+                # Respect a rate-limit pause recorded by any worker process.
+                provider = db.get(MaintenanceTask, PROVIDER_STATE)
+                if provider and provider.next_run_at and provider.next_run_at > timestamp:
+                    self.provider_cooldown_until = max(self.provider_cooldown_until, provider.next_run_at)
+                    return None
+                cap = written_requests_per_minute()
+                if cap and not self._request_slot(db, timestamp, cap):
+                    return None
             # Each claim gets a unique fencing token, including reclaimed jobs in
             # another coroutine of this same worker process.
             row.status, row.lease_owner, row.lease_until = "running", uuid.uuid4().hex, timestamp + self.lease_seconds
@@ -217,6 +356,7 @@ class EvaluationWorkers:
                     await asyncio.to_thread(self.fail_written, row, "Written grading is waiting for administrator configuration. Your response is saved.", blocked=True)
                     return
                 result = await asyncio.wait_for(self.app.state.written_grader.grade(problem, row.code, guidance=guidance, policy=policy), timeout=self.timeout)
+                self.written_succeeded()
                 await asyncio.to_thread(self.finish, row, result=result)
                 return
             problem = await asyncio.to_thread(self.load_problem, row)
@@ -249,12 +389,22 @@ class EvaluationWorkers:
         except WrittenGradingError as exc:
             logger.warning("Written evaluation failed for %s: %s", row.id, exc.diagnostic)
             if exc.rate_limited:
-                # Every lane in this process pauses, instead of each one rediscovering the limit.
-                self.provider_cooldown_until = max(self.provider_cooldown_until, now() + (exc.retry_after or 20))
+                # Fewer calls in flight, and every lane of every process pauses
+                # instead of each one rediscovering the limit.
+                self.written_throttled()
+                try:
+                    await asyncio.to_thread(self.pause_provider, now() + (exc.retry_after or 20), exc.diagnostic)
+                except Exception:
+                    logger.exception("Could not record the provider's rate-limit pause")
+                    self.provider_cooldown_until = max(self.provider_cooldown_until, now() + (exc.retry_after or 20))
+            elif exc.retryable:
+                self.written_strained()
             await asyncio.to_thread(self.fail_written, row, "Written grading could not complete. The response is saved for retry or administrator review.",
                                     retryable=exc.retryable, diagnostic=exc.diagnostic, retry_after=exc.retry_after, rate_limited=exc.rate_limited)
         except Exception as exc:
             logger.exception("Evaluation failed for submission %s", row.id)
+            if row.kind == "written":
+                self.written_strained()  # a timeout or an unexpected failure: ease off
             error = "Written grading is temporarily unavailable. Your response is saved and will retry automatically." if row.kind == "written" else "The execution service is temporarily unavailable. Your submitted code is saved and will retry automatically."
             await asyncio.to_thread(self.finish, row, error=error, diagnostic=f"Worker error {type(exc).__name__}: {str(exc)[:300]}")
         finally:
@@ -267,6 +417,9 @@ class EvaluationWorkers:
         while not self.stopping:
             try:
                 await asyncio.to_thread(self.promote_written)
+                if now() - self._pace_reported > PACE_REPORT_SECONDS:
+                    self._pace_reported = now()
+                    await asyncio.to_thread(self.report_pace)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -287,13 +440,33 @@ class EvaluationWorkers:
             await asyncio.sleep(3)
 
     async def loop(self, index, kind=None):
+        idle = 0.5
         while not self.stopping:
             try:
-                row = await asyncio.to_thread(self.claim, kind, False)
-                if row:
-                    await self.evaluate(row)
+                row = None
+                if kind == "written":
+                    # At most `written_allowed` provider calls in flight in this process.
+                    if self.written_active >= self.written_allowed or now() < self.provider_cooldown_until:
+                        await asyncio.sleep(1.0)
+                        continue
+                    self.written_active += 1
+                    try:
+                        row = await asyncio.to_thread(self.claim, kind, False)
+                        if row:
+                            await self.evaluate(row)
+                    finally:
+                        self.written_active -= 1
                 else:
-                    await asyncio.sleep(0.5)
+                    row = await asyncio.to_thread(self.claim, kind, False)
+                    if row:
+                        await self.evaluate(row)
+                if row:
+                    idle = 0.5
+                else:
+                    await asyncio.sleep(idle)
+                    if kind == "written":
+                        # Written grading is not latency-sensitive: idle lanes poll less often.
+                        idle = min(3.0, idle * 1.5)
             except asyncio.CancelledError:
                 raise
             except Exception:

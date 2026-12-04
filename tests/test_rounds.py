@@ -479,16 +479,14 @@ def monitor_row(platform, assessment_id, candidate_id):
     return next(r for r in board["candidates"] if r["id"] == candidate_id)
 
 
-def test_camera_when_available_lets_computers_without_one_start_and_records_it(platform):
+def test_optional_camera_lets_candidates_start_without_it_and_records_it(platform):
     questions = bank(platform)
     value = rounds_assessment(platform, questions=questions, proctoring={"camera": "optional"})
     client, attempt, _ = join(platform, value)
     assert attempt["proctoring"]["camera"] == "optional" and attempt["proctoring"]["camera_exempt"] is False
     without = {**CLIENT, "camera_ready": False, "camera_issue": "No camera was found (NotFoundError)"}
-    refused = client.post(PREFIX + "/candidate/start", json={"accept": True, "consents": {**CONSENTS, "camera": False}, "client": without})
-    assert refused.status_code == 422 and "no working camera" in refused.json()["detail"]
-    started = client.post(PREFIX + "/candidate/start", json={"accept": True, "consents": {**CONSENTS, "camera": False, "no_camera": True},
-                                                            "client": without})
+    # Optional means optional: no camera and no self-declaration are needed to start.
+    started = client.post(PREFIX + "/candidate/start", json={"accept": True, "consents": {**CONSENTS, "camera": False}, "client": without})
     assert started.status_code == 200 and started.json()["status"] == "in_progress"
     # No camera is not a broken secure window: heartbeats and a camera signal keep the attempt open.
     beat = client.post(PREFIX + "/candidate/heartbeat", json={"client_id": "browser-tab-0001", "secure": {**GOOD, "camera": None}}).json()
@@ -499,13 +497,54 @@ def test_camera_when_available_lets_computers_without_one_start_and_records_it(p
     assert row["camera_mode"] == "optional" and row["camera_missing"] and row["secure"]["camera"] is None
     detail = platform.admin.get(PREFIX + f"/admin/monitor/{attempt['id']}").json()
     assert detail["camera"]["used"] is False and "NotFoundError" in detail["camera"]["issue"]
-    assert any(e["kind"] == "camera_unavailable" and e["severity"] == "medium" and "No camera was found" in e["detail"]
+    # An allowed choice is information on the timeline, never a flag against the candidate.
+    assert any(e["kind"] == "camera_unavailable" and e["severity"] == "info" and "No camera was found" in e["detail"]
                for e in detail["events"])
+    assert not any(e["kind"] == "camera_unavailable" and e["severity"] != "info" for e in detail["events"])
+    # A camera that was on and then stops mid-test is still worth a look (no countdown, though).
+    assert any(e["kind"] == "camera_ended" and e["severity"] == "medium" for e in detail["events"])
     # A computer with a working camera uses it as usual.
     other, other_attempt, _ = join(platform, value, roll="CAMERA002")
     assert start(other).status_code == 200
     row = monitor_row(platform, value["id"], other_attempt["id"])
     assert not row["camera_missing"] and row["secure"]["camera"] is True
+    # A candidate whose camera works may still choose not to turn it on.
+    chooser, chooser_attempt, _ = join(platform, value, roll="CAMERA003")
+    skipped = chooser.post(PREFIX + "/candidate/start", json={"accept": True, "consents": {**CONSENTS, "camera": False},
+                                                               "client": {**CLIENT, "camera_ready": False, "camera_issue": "The camera was not turned on"}})
+    assert skipped.status_code == 200 and skipped.json()["status"] == "in_progress"
+    assert monitor_row(platform, value["id"], chooser_attempt["id"])["camera_missing"] is True
+    # A camera that is on but without photo consent is not used (no photos without consent).
+    unconsented, unconsented_attempt, _ = join(platform, value, roll="CAMERA004")
+    assert unconsented.post(PREFIX + "/candidate/start", json={"accept": True, "consents": {**CONSENTS, "camera": False},
+                                                                "client": CLIENT}).status_code == 200
+    assert platform.admin.get(PREFIX + f"/admin/monitor/{unconsented_attempt['id']}").json()["camera"]["used"] is False
+    # Clients of the previous release still send the old self-declaration; it is accepted.
+    legacy, _, _ = join(platform, value, roll="CAMERA005")
+    assert legacy.post(PREFIX + "/candidate/start", json={"accept": True, "consents": {**CONSENTS, "camera": False, "no_camera": True},
+                                                           "client": without}).status_code == 200
+
+
+def test_camera_is_optional_unless_the_administrator_requires_it(platform):
+    questions = bank(platform)
+    entries = [{"question_id": q["id"], "marks": 1} for q in questions]
+    body = {"title": "Default camera rule", "duration_minutes": 60,
+            "sets": [{"name": "Set A", "problems": [{"problem_id": "two-sum", "points": 100}]}],
+            "rounds": {"aptitude": {"enabled": True, "duration_minutes": 20, "same_for_all_sets": True, "questions": entries},
+                       "coding": {"enabled": True, "duration_minutes": 30}},
+            # A policy that does not mention the camera gets the default.
+            "proctoring": {"lockdown": False}}
+    created = platform.admin.post(PREFIX + "/admin/assessments", json=body)
+    assert created.status_code == 201 and created.json()["proctoring"]["camera"] == "optional"
+    assert platform.admin.post(PREFIX + f"/admin/assessments/{created.json()['id']}/publish").status_code == 200
+    client, attempt, _ = join(platform, created.json())
+    no_camera = {"accept": True, "consents": {"rules": True}, "client": {**CLIENT, "camera_ready": False}}
+    assert client.post(PREFIX + "/candidate/start", json=no_camera).status_code == 200
+    # "Required" stays strict.
+    strict = rounds_assessment(platform, questions=questions, proctoring={"camera": "required", "lockdown": False})
+    other, _, _ = join(platform, strict, roll="STRICT-001")
+    refused = other.post(PREFIX + "/candidate/start", json=no_camera)
+    assert refused.status_code == 422 and "camera is required" in refused.json()["detail"]
 
 
 def test_administrator_can_let_one_candidate_continue_without_a_required_camera(platform):

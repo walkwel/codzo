@@ -24,7 +24,8 @@ from ..problems import Problem
 from . import attempts as lifecycle
 from .attempts import activate_written, candidate_status  # re-exported for workers and tests
 from .database import (Admin, AptitudeQuestion, AptitudeSnapshot, Assessment, Audit, CameraExemption, Candidate, Draft,
-                       ImportedProblem, IntegrityEvent, LoginSession, Presence, ProblemSnapshot, ResponseChoice, Submission, now)
+                       ImportedProblem, IntegrityEvent, LoginSession, Presence, ProblemEdit, ProblemSnapshot, ResponseChoice, Submission,
+                       now)
 from .security import (COOKIE, hash_password, identity, require_admin, require_candidate, require_safe_exam_browser, set_session,
                        throttle, verify_password)
 
@@ -46,7 +47,14 @@ class Join(StrictModel):
     roll_number: str = Field(min_length=1, max_length=80)
     name: str = Field(min_length=2, max_length=120)
     course: str = Field(min_length=1, max_length=120)
-    pin: str = Field(min_length=6, max_length=128)
+    pin: str = Field(default="", max_length=128)
+
+    @field_validator("pin")
+    @classmethod
+    def validate_optional_pin(cls, value: str) -> str:
+        if value and len(value) < 6:
+            raise ValueError("PIN must contain at least 6 characters")
+        return value
 
 
 class Assignment(StrictModel):
@@ -117,9 +125,10 @@ class Proctoring(StrictModel):
     lockdown: bool = True
     grace_seconds: int = Field(default=15, ge=5, le=120)
     max_violations: int = Field(default=3, ge=0, le=50)
-    # "optional": photos when the computer has a working camera; candidates without
-    # one confirm it on the ready page and continue (recorded for administrators).
-    camera: Literal["off", "optional", "required"] = "required"
+    # "optional" (the default): candidates may turn on their camera for photos or start
+    # without it (recorded for administrators). "required" is the strict choice: no
+    # camera, no start, unless an administrator allows a candidate.
+    camera: Literal["off", "optional", "required"] = "optional"
     screen: Literal["off", "required"] = "off"
     snapshot_interval_seconds: int = Field(default=60, ge=15, le=600)
     block_clipboard: bool = True
@@ -277,6 +286,12 @@ def problem_detail(p: Problem) -> dict:
 
 
 def get_bank_problem(request, db, problem_id: str) -> Problem:
+    # An administrator's edit (problem studio) takes the original's place for draft
+    # and future assessments; published ones keep their frozen snapshot.
+    edit = db.get(ProblemEdit, problem_id)
+    if edit:
+        from .problem_studio import edited_problem
+        return edited_problem(request.app, edit)
     if problem_id in request.app.state.store:
         return request.app.state.store.get(problem_id)
     imported = db.get(ImportedProblem, problem_id)
@@ -538,7 +553,7 @@ DEFAULT_READY_PAGE = {
     "intro": "Read these instructions carefully. Your timer starts only when you press **Start assessment**.",
     "dos": ["Use a laptop or desktop with a stable internet connection and a charged battery.",
             "Keep this window in full screen until you finish the whole assessment.",
-            "Keep your face clearly visible to the camera in a well-lit room.",
+            "If your camera is on, keep your face clearly visible in a well-lit room.",
             "Answer every question yourself. Your work is saved automatically."],
     "donts": ["Do not switch tabs, open other applications or exit full screen.",
               "Do not use another device, a calculator app, notes, AI tools or help from anyone.",
@@ -868,10 +883,23 @@ def assessment_transition(request: Request, assessment_id: str, action: Literal[
 
 @router.get("/admin/problems")
 def problem_bank(request: Request, actor=Depends(require_admin)):
+    from ..platform_import import problem_from_pack
+    from .problem_studio import edited_problem
     with request.app.state.platform.sessions() as db:
-        core = [{**summary(p), "source": "library"} for p in request.app.state.store.list()]
-        from ..platform_import import problem_from_pack
-        return core + [{**summary(problem_from_pack(row.payload)), "source": "import"} for row in db.scalars(select(ImportedProblem))]
+        edits = {row.problem_id: row for row in db.scalars(select(ProblemEdit))}
+
+        def listed(problem_id, original, source):
+            edit = edits.get(problem_id)
+            if not edit:
+                return {**summary(original()), "source": source, "edited": False}
+            try:
+                return {**summary(edited_problem(request.app, edit)), "source": source, "edited": True, "updated_at": edit.updated_at}
+            except (ValueError, TypeError, KeyError) as exc:
+                # One unusable edit must not hide the library: list the original, flagged.
+                return {**summary(original()), "source": source, "edited": True, "edit_error": str(exc)[:300]}
+
+        core = [listed(p.id, lambda p=p: p, "library") for p in request.app.state.store.list()]
+        return core + [listed(row.id, lambda row=row: problem_from_pack(row.payload), "import") for row in db.scalars(select(ImportedProblem))]
 
 
 @router.get("/admin/problems/template")
@@ -929,8 +957,8 @@ def candidate_join(request: Request, response: Response, body: Join):
         roll = body.roll_number.upper().strip()
         c = db.scalar(select(Candidate).where(Candidate.assessment_id == a.id, Candidate.roll_number == roll))
         if c:
-            if not verify_password(body.pin, c.pin_hash):
-                raise HTTPException(401, "This roll number is already registered. Enter the original access PIN to resume.")
+            if body.pin and not verify_password(body.pin, c.pin_hash):
+                raise HTTPException(401, "This roll number is already registered. Contact your assessment coordinator to resume.")
         else:
             if a.status != "published":
                 raise HTTPException(409, "This assessment is not accepting candidates")
@@ -1394,9 +1422,12 @@ def retry_submission(request: Request, submission_id: str, actor=Depends(require
 
 @router.get("/admin/written/queue")
 def written_queue(request: Request, assessment_id: str | None = None, actor=Depends(require_admin)):
-    """Grading health for a round: counts, queue age and exact failure reasons."""
-    from .worker import written_grade_delay
+    """Grading health for a round: counts, queue age, pace, any provider pause and
+    exact failure reasons."""
+    from .database import MaintenanceTask
+    from .worker import PROVIDER_STATE, written_grade_delay, written_requests_per_minute
     from .written_grading import grading_config as config
+    timestamp = now()
     with request.app.state.platform.sessions() as db:
         scope = [Submission.kind == "written"]
         if assessment_id:
@@ -1408,12 +1439,31 @@ def written_queue(request: Request, assessment_id: str | None = None, actor=Depe
                               .join(Candidate, Candidate.id == Submission.candidate_id)
                               .where(*scope, Submission.status.in_(["failed", "blocked_config"]))
                               .order_by(Submission.created_at.desc()).limit(100)).all()
+        recent = db.scalar(select(func.count()).select_from(Submission).where(
+            *scope, Submission.status == "completed", Submission.completed_at >= timestamp - 600)) or 0
+        provider = db.get(MaintenanceTask, PROVIDER_STATE)
     delay = written_grade_delay()
-    return {"counts": counts, "pending": sum(counts.get(s, 0) for s in ("awaiting_finish", "queued", "running")),
-            "oldest_pending_seconds": round(now() - oldest) if oldest else 0,
+    pending = sum(counts.get(s, 0) for s in ("awaiting_finish", "queued", "running"))
+    # Answers still waiting for their candidate to finish are not the workers' to grade yet.
+    in_queue = counts.get("queued", 0) + counts.get("running", 0)
+    graded_per_minute = recent / 10
+    provider_result = (provider.last_result if provider else None) or {}
+    pace = provider_result.get("pace")
+    paused_until = provider.next_run_at if provider and provider.next_run_at and provider.next_run_at > timestamp else None
+    return {"counts": counts, "pending": pending,
+            "oldest_pending_seconds": round(timestamp - oldest) if oldest else 0,
             "configured": written_configured(request), "model": config()["model"],
             "concurrency": int(os.getenv("CODZO_WRITTEN_WORKER_CONCURRENCY", "8") or 8),
             "grade_during_test": delay is not None, "grade_delay_seconds": delay,
+            # Pace: answers graded over the last ten minutes and, at that pace, the time left.
+            "graded_last_10_minutes": recent, "graded_per_minute": round(graded_per_minute, 1),
+            "in_queue": in_queue, "eta_minutes": math.ceil(in_queue / graded_per_minute) if graded_per_minute and in_queue else None,
+            # The provider asked for a pause (rate limit): every worker waits until then.
+            "provider_paused_until": paused_until, "provider_note": provider_result.get("reason") if paused_until else None,
+            "rate_limited_total": int(((provider.totals if provider else None) or {}).get("rate_limited", 0)),
+            # Parallel calls the workers currently allow themselves (adapts to rate limits).
+            "pace": pace if pace and timestamp - float(pace.get("updated_at") or 0) < 90 else None,
+            "max_requests_per_minute": written_requests_per_minute() or None,
             "failures": [{"id": sid, "problem_id": pid, "status": status, "diagnostic": diagnostic or error, "attempts": attempts,
                           "created_at": created, "candidate_id": cid, "name": name, "roll_number": roll}
                          for sid, pid, status, diagnostic, error, attempts, created, cid, name, roll in failures]}

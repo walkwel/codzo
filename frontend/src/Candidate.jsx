@@ -257,7 +257,7 @@ function ReadyPage({ attempt, setAttempt, refresh, logout, now, rearm = false })
   const resume = flow.resume;
   const env = useMemo(detectEnvironment, []);
   const view = useSecure();
-  const [consents, setConsents] = useState({ rules: rearm, lockdown: rearm, camera: rearm, screen: rearm, no_camera: false }),
+  const [consents, setConsents] = useState({ rules: rearm, lockdown: rearm, camera: rearm, screen: rearm }),
     [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
     [displays, setDisplays] = useState(env.displaysExtended),
@@ -278,7 +278,8 @@ function ReadyPage({ attempt, setAttempt, refresh, logout, now, rearm = false })
     }
   }, [view.camera, view.cameraLive]);
   const needCamera = policy.camera === "required";
-  // "When available": a working camera is used; a computer without one continues.
+  // "Optional" (the default): the candidate may turn the camera on for photos, or
+  // simply start without it. Only "Required" (the administrator's choice) blocks.
   const optionalCamera = policy.camera === "optional";
   const cameraExempt = Boolean(policy.camera_exempt);
   useEffect(() => {
@@ -320,7 +321,6 @@ function ReadyPage({ attempt, setAttempt, refresh, logout, now, rearm = false })
   // Known not to work here: no capture support, no camera listed, or a failed start.
   const cameraUnavailable =
     optionalCamera && !view.cameraLive && (!env.secureContext || !env.camera || cameraDevice === false || Boolean(cameraIssue));
-  const askNoCamera = !rearm && optionalCamera && !cameraExempt && cameraUnavailable;
   const needScreen = policy.screen === "required";
   const captureNeedsHttps = (needCamera || needScreen) && !env.secureContext;
   const needSeb = policy.safe_exam_browser && !insideSafeExamBrowser();
@@ -334,13 +334,12 @@ function ReadyPage({ attempt, setAttempt, refresh, logout, now, rearm = false })
     !browserOk && "Chrome or Edge",
     !displaysOk && "a single display",
     needCamera && !view.cameraLive && "camera",
-    !rearm && optionalCamera && !cameraExempt && !view.cameraLive && !cameraUnavailable && "turning on your camera",
-    askNoCamera && !consents.no_camera && "confirming this computer has no working camera",
     needScreen && !view.screenLive && "entire-screen sharing",
     policy.lockdown && !env.fullscreen && "full-screen support",
     !rearm && !consents.rules && "accepting the rules",
     !rearm && policy.lockdown && !consents.lockdown && "secure-window consent",
-    !rearm && (needCamera || (optionalCamera && view.cameraLive)) && !consents.camera && "camera consent",
+    // A camera turned on is used only with photo consent; an optional one can be turned off instead.
+    !rearm && (needCamera || (optionalCamera && view.cameraLive)) && !consents.camera && (needCamera ? "camera consent" : "photo consent (or turn the camera off)"),
     !rearm && needScreen && !consents.screen && "screen-capture consent",
   ].filter(Boolean);
   const ready = missing.length === 0;
@@ -383,13 +382,13 @@ function ReadyPage({ attempt, setAttempt, refresh, logout, now, rearm = false })
       let result = attempt;
       if (!rearm) {
         const cameraReady = view.cameraLive || secure.view().cameraLive;
-        // The "no camera" fields exist only for a camera used when available.
-        const { no_camera, ...required } = consents;
         result = await api("/candidate/start", {
           method: "POST",
           body: {
             accept: true,
-            consents: optionalCamera ? { ...required, no_camera: askNoCamera && !cameraReady && no_camera } : required,
+            // With an optional camera, starting without it is the candidate's choice. The
+            // flag is still sent so a server running the previous release accepts it too.
+            consents: optionalCamera ? { ...consents, no_camera: !cameraReady } : consents,
             client: {
               client_id: secure.clientId,
               browser: env.browser,
@@ -628,10 +627,24 @@ function ReadyPage({ attempt, setAttempt, refresh, logout, now, rearm = false })
                   ok={view.cameraLive || cameraExempt}
                   warn={cameraUnavailable}
                   icon={Camera}
-                  title="Camera · when available"
+                  title="Camera · optional"
                   action={
                     view.cameraLive ? (
-                      <video ref={preview} className="camera-preview" muted playsInline aria-label="Your camera preview" />
+                      <span className="camera-optional-on">
+                        <video ref={preview} className="camera-preview" muted playsInline aria-label="Your camera preview" />
+                        {!rearm && (
+                          <button
+                            type="button"
+                            className="camera-off-button"
+                            onClick={() => {
+                              secure.disableCamera();
+                              setConsents((c) => ({ ...c, camera: false }));
+                            }}
+                          >
+                            Turn off
+                          </button>
+                        )}
+                      </span>
                     ) : cameraExempt || !env.secureContext || !env.camera ? undefined : (
                       <Button variant="secondary" busy={busy === "camera"} onClick={() => enable("camera")}>
                         {cameraIssue ? "Try again" : view.cameraDropped ? "Turn camera on again" : "Enable camera"}
@@ -650,10 +663,10 @@ function ReadyPage({ attempt, setAttempt, refresh, logout, now, rearm = false })
                           : cameraIssue
                             ? `${cameraIssue} If it still does not work, you can continue without a camera.`
                             : cameraDevice === false
-                              ? "No camera is connected to this computer. Connect one, or continue without it."
+                              ? "No camera is connected to this computer. You can continue without it."
                               : view.cameraDropped
-                                ? "Your camera stopped. Check that no other app is using it, then turn it on again."
-                                : "Turn on your camera if this computer has one. Periodic photos confirm that you are taking the test."}
+                                ? "Your camera stopped. Turn it on again, or continue without it."
+                                : "Optional for this assessment: turn it on for periodic photos, or start without it."}
                 </CheckRow>
               )}
               {needScreen && (
@@ -708,15 +721,6 @@ function ReadyPage({ attempt, setAttempt, refresh, logout, now, rearm = false })
                   <label>
                     <input type="checkbox" checked={consents.camera} onChange={(e) => setConsents((c) => ({ ...c, camera: e.target.checked }))} />
                     <span>I consent to periodic camera photos being shared with the placement team for this assessment.</span>
-                  </label>
-                )}
-                {askNoCamera && (
-                  <label className="no-camera-consent">
-                    <input type="checkbox" checked={consents.no_camera} onChange={(e) => setConsents((c) => ({ ...c, no_camera: e.target.checked }))} />
-                    <span>
-                      This computer has no working camera. I will take the assessment without one; the placement team will see that my camera
-                      was not available.
-                    </span>
                   </label>
                 )}
                 {needScreen && (
@@ -1481,7 +1485,26 @@ function Completion({ attempt, logout, refresh }) {
     [reason, setReason] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
-    [success, setSuccess] = useState("");
+    [success, setSuccess] = useState(""),
+    // Leaving is never one click away: both exits ask first (a stray click on the
+    // finished page would otherwise sign the candidate out mid-request).
+    [leaving, setLeaving] = useState(false),
+    [leaveBusy, setLeaveBusy] = useState(false),
+    [leaveError, setLeaveError] = useState("");
+  const leave = async () => {
+    setLeaveBusy(true);
+    setLeaveError("");
+    try {
+      await logout();
+    } catch (e) {
+      setLeaveError(e.message);
+      setLeaveBusy(false);
+    }
+  };
+  const askToLeave = () => {
+    setLeaveError("");
+    setLeaving(true);
+  };
   const load = useCallback(async () => {
     try {
       setRequests(await api("/candidate/resume-requests"));
@@ -1521,7 +1544,7 @@ function Completion({ attempt, logout, refresh }) {
     <div className="completion-page">
       <nav className="entry-nav">
         <Brand />
-        <Button variant="ghost" icon={LogOut} onClick={() => logout().catch((e) => setError(e.message))}>
+        <Button variant="ghost" icon={LogOut} onClick={askToLeave}>
           Sign out
         </Button>
       </nav>
@@ -1628,13 +1651,47 @@ function Completion({ attempt, logout, refresh }) {
             ) : null}
           </div>
         )}
-        <Button icon={LogOut} onClick={() => logout().catch((e) => setError(e.message))}>
-          Leave workspace
-        </Button>
         <p className="completion-signoff">
           Keep your curiosity. Keep building.<span>— Team Walkwel</span>
         </p>
+        {/* Deliberately quiet and last: the page's work is done, leaving is optional. */}
+        <div className="completion-leave">
+          <button type="button" className="completion-leave-button" onClick={askToLeave}>
+            <LogOut size={15} />
+            Leave workspace
+          </button>
+        </div>
       </main>
+      {leaving && (
+        <Modal
+          title="Leave the workspace?"
+          description="You will be signed out of this assessment on this computer."
+          onClose={() => !leaveBusy && setLeaving(false)}
+        >
+          <div className="leave-confirm">
+            <span className="leave-confirm-icon">
+              <ShieldCheck size={22} />
+            </span>
+            <div>
+              <strong>Your submitted answers are safe.</strong>
+              <p>
+                {latest?.status === "pending"
+                  ? "Your request to continue is still with the placement team. To see their answer later, sign in again with the same assessment code, roll number and PIN."
+                  : "Everything you submitted is recorded. You can come back to this page later by signing in with the same assessment code, roll number and PIN."}
+              </p>
+            </div>
+          </div>
+          <Alert>{leaveError}</Alert>
+          <div className="modal-actions">
+            <Button variant="secondary" onClick={() => setLeaving(false)} disabled={leaveBusy}>
+              Stay on this page
+            </Button>
+            <Button icon={LogOut} busy={leaveBusy} onClick={leave}>
+              Leave workspace
+            </Button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

@@ -24,11 +24,14 @@ MAX_HIDDEN_TESTS = 500
 MAX_EXAMPLES = 20
 MAX_JSON_NODES = 250_000
 MAX_JSON_DEPTH = 48
+MAX_STARTER_CHARS = 20_000
 SAFE_COMPARATORS = frozenset({"exact", "unordered", "unordered_deep", "float"})
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,79}\Z")
+# An installed library test file stem, e.g. "007-large-complete" (never a path).
+_LIBRARY_TEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 _FIELDS = {
     "schema_version", "id", "title", "statement", "difficulty", "category", "tags", "function",
-    "structs", "comparator", "limits", "languages", "examples", "hidden_tests",
+    "structs", "comparator", "limits", "languages", "examples", "hidden_tests", "starter_code",
 }
 
 
@@ -199,7 +202,27 @@ def _case_shape(value: Any, path: str) -> dict[str, Any]:
     return case
 
 
-def _validate_pack(raw: dict[str, Any]) -> None:
+def _starter_shape(raw: dict[str, Any]) -> None:
+    """Optional per-language starter templates shown to candidates instead of the
+    generated ones. The judge's driver is always generated from the signature."""
+    starters = _object(raw.get("starter_code", {}), "starter_code", set(LANGUAGES))
+    for lang, code in starters.items():
+        _text(code, f"starter_code.{lang}", MAX_STARTER_CHARS)
+
+
+def _library_case_shape(value: Any, path: str) -> dict[str, Any]:
+    case = _object(value, path, {"name", "library"})
+    _text(case.get("name"), f"{path}.name", 100)
+    stem = _text(case.get("library"), f"{path}.library", 100)
+    if not _LIBRARY_TEST.fullmatch(stem):
+        _error(f"{path}.library", "must name an installed test file")
+    return case
+
+
+def _validate_pack(raw: dict[str, Any], *, library_tests: bool = False, custom_checker: bool = False) -> None:
+    """Imports use the defaults. Edits of an installed library problem may also keep
+    hidden tests as references to its installed files and keep its installed
+    custom checker (``library_tests`` / ``custom_checker``)."""
     _integer(raw.get("schema_version", 1), "schema_version", 1, 1)
     pid = _text(raw.get("id"), "id", 80)
     if not _ID.fullmatch(pid):
@@ -219,7 +242,7 @@ def _validate_pack(raw: dict[str, Any]) -> None:
     if isinstance(comparator, str):
         comparator = {"type": comparator}
     comparator = _object(comparator, "comparator", {"type", "tolerance"})
-    if comparator.get("type", "exact") not in SAFE_COMPARATORS:
+    if comparator.get("type", "exact") not in SAFE_COMPARATORS and not (custom_checker and comparator.get("type") == "custom"):
         _error("comparator.type", "must be exact, unordered, unordered_deep or float; executable custom checkers cannot be imported")
     if "tolerance" in comparator:
         tolerance = comparator["tolerance"]
@@ -240,21 +263,72 @@ def _validate_pack(raw: dict[str, Any]) -> None:
         _error("languages", f"choose from {', '.join(LANGUAGES)}")
     if len(set(languages)) != len(languages):
         _error("languages", "duplicate languages are not allowed")
+    _starter_shape(raw)
     names: set[str] = set()
     for key, maximum in (("examples", MAX_EXAMPLES), ("hidden_tests", MAX_HIDDEN_TESTS)):
         for i, value in enumerate(_array(raw.get(key), key, 1, maximum), 1):
-            case = _case_shape(value, f"{key}[{i - 1}]")
+            if key == "hidden_tests" and library_tests and isinstance(value, dict) and "library" in value:
+                case = _library_case_shape(value, f"{key}[{i - 1}]")
+            else:
+                case = _case_shape(value, f"{key}[{i - 1}]")
             name = case.get("name", f"{'example' if key == 'examples' else 'hidden'}-{i}")
             if name in names:
                 _error(key, f"duplicate test-case name {name!r}")
             names.add(name)
 
 
-def _build(raw: dict[str, Any]) -> Problem:
+def _library_case(problem: Problem, base: Problem | None, case: dict[str, Any], path: str, verify: bool) -> TestCase:
+    """A hidden test kept as a reference to an installed library test file."""
+    if base is None or base.directory is None:
+        _error(path, "refers to an installed test, but this problem has no installed tests")
+    stem = case["library"]
+    folder = (base.directory / "tests").resolve()
+    source, expected = (folder / f"{stem}.in").resolve(), (folder / f"{stem}.out").resolve()
+    if source.parent != folder or expected.parent != folder or not source.is_file() or not expected.is_file():
+        _error(path, f"the installed test {stem!r} is not available")
+    test = TestCase(name=case["name"], hidden=True, input_path=source, expected_path=expected)
+    if verify:
+        # Installed tests were generated for the installed signature; after a signature
+        # edit each one must still be a valid input and output for the new one.
+        from .codegen.runtime import cz_runtime
+        sig = problem.signature
+        try:
+            values = cz_runtime.parse_values(test.read_input())
+            if len(values) != len(sig.params):
+                raise ValueError(f"it has {len(values)} input values but the function takes {len(sig.params)} parameters")
+            serialize_input(sig, {param.name: value for param, value in zip(sig.params, values)})
+            validate_value(test.expected(), sig.result_type, sig.structs, "output")
+        except (ValueError, KeyError, OSError) as exc:
+            _error(path, f"the installed test {stem!r} does not fit this signature: {exc}")
+    return test
+
+
+def _apply_starters(problem: Problem, starters: dict[str, str]) -> None:
+    for lang, code in starters.items():
+        if lang not in problem.languages:
+            _error(f"starter_code.{lang}", f"{LANGUAGES[lang].name} is not available for this problem")
+        if problem.signature.function not in code:
+            _error(f"starter_code.{lang}", f"must keep the function {problem.signature.function}, which the judge calls")
+    problem.starter_overrides = dict(starters)
+
+
+def _build(raw: dict[str, Any], base: Problem | None = None, *, verify_library: bool = True) -> Problem:
+    """A judge-ready problem from a validated pack. ``base`` is the installed library
+    problem behind an edit: it resolves installed-test references and supplies its
+    trusted custom checker. Imports and snapshots never carry either."""
+    comparator = raw.get("comparator") or {}
+    custom = (comparator if isinstance(comparator, str) else comparator.get("type")) == "custom"
+    if custom:
+        if base is None or base.comparator.type != "custom" or base.comparator.checker is None:
+            _error("comparator", "a custom checker is available only for its installed library problem")
+        raw = {**raw, "comparator": {"type": "exact"}}
     problem = build_problem(raw, directory=None, statement=raw["statement"])
     for i, (case, test) in enumerate(zip(raw["examples"], problem.examples), 1):
         test.name = case.get("name", f"example-{i}")
     for i, case in enumerate(raw["hidden_tests"], 1):
+        if "library" in case:
+            problem.hidden.append(_library_case(problem, base, case, f"hidden_tests[{i - 1}]", verify_library))
+            continue
         try:
             text = serialize_input(problem.signature, case["input"])
             validate_value(case["output"], problem.signature.result_type, problem.signature.structs, "output")
@@ -266,6 +340,8 @@ def _build(raw: dict[str, Any]) -> Problem:
         ))
     for key in ("examples", "hidden_tests"):
         for i, case in enumerate(raw[key]):
+            if "library" in case:
+                continue
             for param in problem.signature.params:
                 _validate_transport(case["input"][param.name], param.type, problem.signature.structs,
                                     f"{key}[{i}].input.{param.name}")
@@ -273,6 +349,11 @@ def _build(raw: dict[str, Any]) -> Problem:
                                 f"{key}[{i}].output", expected=True)
     if not problem.languages:
         _error("languages", "none of the selected languages supports this function signature")
+    _apply_starters(problem, raw.get("starter_code") or {})
+    if custom:
+        problem.comparator = Comparator(type="custom", checker=base.comparator.checker)
+    if base is not None and base.directory is not None and (custom or any("library" in c for c in raw["hidden_tests"])):
+        problem.directory = base.directory
     return problem
 
 
@@ -312,15 +393,16 @@ def _validate_transport(value: Any, kind: Type, structs: Any, path: str, *, expe
             _error(path, "remove trailing null entries from expected TreeNode output; drivers omit them")
 
 
-def _as_pack(problem: Problem) -> dict[str, Any]:
+def _case(problem: Problem, test: TestCase) -> dict[str, Any]:
+    return {
+        "name": test.name, "input": parse_input(problem.signature, test.read_input()), "output": json.loads(_encoded(test.expected())),
+        **({"explanation": test.explanation} if test.explanation is not None else {}),
+    }
+
+
+def _metadata(problem: Problem) -> dict[str, Any]:
+    """Every pack field except the test cases."""
     sig = problem.signature
-
-    def cases(tests: list[TestCase]) -> list[dict[str, Any]]:
-        return [{
-            "name": test.name, "input": parse_input(sig, test.read_input()), "output": json.loads(_encoded(test.expected())),
-            **({"explanation": test.explanation} if test.explanation is not None else {}),
-        } for test in tests]
-
     comparator: dict[str, Any] = {"type": problem.comparator.type}
     if problem.comparator.tolerance is not None:
         comparator["tolerance"] = problem.comparator.tolerance
@@ -333,8 +415,14 @@ def _as_pack(problem: Problem) -> dict[str, Any]:
         "comparator": comparator,
         "limits": {"time_ms": problem.limits.time_ms, "memory_mb": problem.limits.memory_mb,
                    "per_language": {lang: dict(limits) for lang, limits in problem.limits.per_language.items()}},
-        "languages": list(problem.languages), "examples": cases(problem.examples), "hidden_tests": cases(problem.hidden),
+        "languages": list(problem.languages),
+        **({"starter_code": dict(problem.starter_overrides)} if problem.starter_overrides else {}),
     }
+
+
+def _as_pack(problem: Problem) -> dict[str, Any]:
+    return {**_metadata(problem), "examples": [_case(problem, test) for test in problem.examples],
+            "hidden_tests": [_case(problem, test) for test in problem.hidden]}
 
 
 def parse_problem_pack(payload: dict[str, Any] | str) -> tuple[dict[str, Any], Problem]:

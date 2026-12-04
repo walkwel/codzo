@@ -23,6 +23,10 @@ import { LoadEmpty, SearchBox, useData } from "./common";
 
 const LETTERS = ["A", "B", "C", "D"];
 const DIFFICULTIES = ["Easy", "Medium", "Hard"];
+// The server's built-in sections (aptitude.CATEGORIES), listed even before the
+// categories request answers, so the dropdown is never empty.
+const BUILT_IN_CATEGORIES = ["Quantitative aptitude", "Logical reasoning", "Verbal ability", "Data interpretation", "Technical aptitude", "General"];
+const NEW_CATEGORY = "__new_category__";
 const render = (text) => ({ __html: DOMPurify.sanitize(marked.parse(text || "")) });
 
 export default function AptitudeBank() {
@@ -207,9 +211,24 @@ function QuestionEditor({ question, categories, onClose, onSaved }) {
     lock_options: Boolean(question.lock_options),
   }));
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    // A category typed by the administrator instead of one picked from the list.
+    [newCategory, setNewCategory] = useState(false);
   const file = useRef(null);
   const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
+  // Every known category once: built-in sections, the bank's own, and this question's.
+  const choices = [...new Set([...BUILT_IN_CATEGORIES, ...categories, ...(question.category ? [question.category] : [])])];
+  // "logical reasoning" typed by hand joins the existing "Logical reasoning" section.
+  const knownCategory = (name) => choices.find((c) => c.toLowerCase() === name.trim().toLowerCase());
+  const pickCategory = (value) => {
+    if (value === NEW_CATEGORY) {
+      setNewCategory(true);
+      set("category", "");
+    } else {
+      setNewCategory(false);
+      set("category", value);
+    }
+  };
   const pickImage = (event) => {
     const chosen = event.target.files?.[0];
     event.target.value = "";
@@ -227,6 +246,7 @@ function QuestionEditor({ question, categories, onClose, onSaved }) {
     try {
       const body = {
         ...form,
+        category: knownCategory(form.category) || form.category.trim(),
         marks: Number(form.marks),
         tags: form.tags.split(",").map((t) => t.trim()).filter(Boolean),
         ...(question.id ? { revision: question.revision } : {}),
@@ -242,19 +262,32 @@ function QuestionEditor({ question, categories, onClose, onSaved }) {
       setBusy(false);
     }
   };
-  const choices = [...new Set([...categories, "Quantitative aptitude", "Logical reasoning", "Verbal ability", "Data interpretation"])];
   return (
     <Modal wide title={question.id ? "Edit question" : "New aptitude question"} description="Exactly one option is correct. Candidates never see the answer or explanation." onClose={onClose}>
       <form className="question-editor" onSubmit={save}>
         <div className="question-editor-form">
-          <div className="form-grid three">
+          <div className="form-grid three question-meta">
             <Field label="Category">
-              <input list="aptitude-categories" required maxLength={60} value={form.category} onChange={(e) => set("category", e.target.value)} />
-              <datalist id="aptitude-categories">
+              <select value={newCategory ? NEW_CATEGORY : form.category} onChange={(e) => pickCategory(e.target.value)}>
                 {choices.map((c) => (
-                  <option key={c} value={c} />
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
                 ))}
-              </datalist>
+                <option value={NEW_CATEGORY}>+ New category…</option>
+              </select>
+              {newCategory && (
+                <input
+                  className="new-category-input"
+                  aria-label="New category name"
+                  autoFocus
+                  required
+                  maxLength={60}
+                  value={form.category}
+                  onChange={(e) => set("category", e.target.value)}
+                  placeholder="Name the new category"
+                />
+              )}
             </Field>
             <Field label="Difficulty">
               <select value={form.difficulty} onChange={(e) => set("difficulty", e.target.value)}>

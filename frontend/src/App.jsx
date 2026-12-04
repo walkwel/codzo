@@ -81,7 +81,6 @@ function Entry({ onLogin, connectionError }) {
     roll_number: "",
     name: "",
     course: "",
-    pin: "",
     username: "",
     password: "",
   });
@@ -98,7 +97,7 @@ function Entry({ onLogin, connectionError }) {
           mode === "admin"
             ? { username: form.username, password: form.password }
             : Object.fromEntries(
-                ["join_code", "roll_number", "name", "course", "pin"].map(
+                ["join_code", "roll_number", "name", "course"].map(
                   (k) => [k, form[k].trim()],
                 ),
               ),
@@ -322,22 +321,6 @@ function Entry({ onLogin, connectionError }) {
                       placeholder="e.g. B.Tech — Computer Science"
                       value={form.course}
                       onChange={update}
-                    />
-                  </Field>
-                  <Field
-                    label="Your access PIN"
-                    hint="Choose a PIN of 6 or more characters. Use the same details and PIN to resume."
-                  >
-                    <input
-                      name="pin"
-                      type="password"
-                      required
-                      minLength={6}
-                      maxLength={128}
-                      placeholder="Create or enter your PIN"
-                      value={form.pin}
-                      onChange={update}
-                      autoComplete="current-password"
                     />
                   </Field>
                   <p className="form-note">

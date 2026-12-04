@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -64,6 +64,9 @@ import {
   Stat,
   Table,
 } from "./ui";
+
+// The problem studio carries the code editor; it loads only when a problem is opened.
+const ProblemStudio = lazy(() => import("./admin/ProblemStudio"));
 
 const navItems = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -724,19 +727,14 @@ function Problems() {
   const [search, setSearch] = useState(""),
     [difficulty, setDifficulty] = useState("all"),
     [importing, setImporting] = useState(false),
-    [detail, setDetail] = useState(null);
+    [studio, setStudio] = useState(null);
   const rows = (data || []).filter(
     (p) =>
       p.title.toLowerCase().includes(search.toLowerCase()) &&
       (difficulty === "all" || p.difficulty === difficulty),
   );
-  const inspect = async (p) => {
-    try {
-      setDetail(await api(`/admin/problems/${p.id}`));
-    } catch (e) {
-      setDetail({ ...p, error: e.message });
-    }
-  };
+  // Every problem opens in the studio: the candidate's view, and editing.
+  const inspect = (p) => setStudio(p.id);
   return (
     <>
       <PageHeading
@@ -810,7 +808,14 @@ function Problems() {
                       <button className="table-link" onClick={() => inspect(p)}>
                         {p.title}
                       </button>
-                      <small>{p.category}</small>
+                      <small>
+                        {p.category}
+                        {p.edited && (
+                          <span className="problem-edited" title={p.edit_error || "Edited in the problem studio"}>
+                            {p.edit_error ? "Edit needs attention" : "Edited"}
+                          </span>
+                        )}
+                      </small>
                     </div>
                   </div>
                 </td>
@@ -835,7 +840,8 @@ function Problems() {
                 <td>
                   <button
                     className="icon-btn"
-                    aria-label={`View ${p.title}`}
+                    aria-label={`Open ${p.title} in the problem studio`}
+                    title="View as a candidate and edit"
                     onClick={() => inspect(p)}
                   >
                     <ArrowUpRight size={18} />
@@ -863,39 +869,20 @@ function Problems() {
           }}
         />
       )}
-      {detail && (
-        <Modal wide title={detail.title} onClose={() => setDetail(null)}>
-          <Alert>{detail.error}</Alert>
-          <div className="problem-detail">
-            <Badge>{detail.difficulty}</Badge>
-            <span className="muted">{detail.category}</span>
-            <pre>
-              {detail.statement ||
-                "Problem details are available through the authenticated compiler API."}
-            </pre>
-            {detail.signature && (
-              <div className="info-note">
-                <Code2 size={17} />
-                {detail.signature.function}(
-                {detail.signature.params
-                  ?.map((x) => `${x.name}: ${x.type}`)
-                  .join(", ")}
-                ) → {detail.signature.returns}
-              </div>
-            )}
-            <h3>Examples</h3>
-            {Array.isArray(detail.examples) &&
-              detail.examples.map((x, i) => (
-                <pre key={i}>
-                  Input:{" "}
-                  {typeof x.input === "string"
-                    ? x.input
-                    : JSON.stringify(x.input)}
-                  {"\n"}Output: {JSON.stringify(x.output)}
-                </pre>
-              ))}
-          </div>
-        </Modal>
+      {studio && (
+        <Suspense
+          fallback={
+            <div className="studio-layer studio-booting">
+              <Loading label="Opening the problem studio…" />
+            </div>
+          }
+        >
+          <ProblemStudio
+            problemId={studio}
+            onClose={() => setStudio(null)}
+            onChanged={reload}
+          />
+        </Suspense>
       )}
     </>
   );
@@ -1357,6 +1344,7 @@ function WrittenQueue({ assessmentId, onChanged }) {
           <b>{failed}</b> need attention
         </span>
       </div>
+      <GradingPace data={data} />
       <Alert>{error}</Alert>
       <Alert success>{message}</Alert>
       {data.failures.length > 0 && (
@@ -1373,6 +1361,38 @@ function WrittenQueue({ assessmentId, onChanged }) {
         </ul>
       )}
     </section>
+  );
+}
+
+// How the written-answer queue is moving: the pace over the last ten minutes, the
+// time left at that pace, the parallel calls the graders allow themselves (fewer
+// while the provider pushes back) and any pause the provider asked for.
+function GradingPace({ data }) {
+  const pausedFor = data.provider_paused_until ? Math.max(1, Math.ceil(data.provider_paused_until - Date.now() / 1000)) : 0;
+  const facts = [
+    data.graded_last_10_minutes > 0 && `${plural(data.graded_last_10_minutes, "answer")} graded in the last 10 min`,
+    data.eta_minutes && `about ${data.eta_minutes} min left at this pace`,
+    data.pace && `${data.pace.allowed} of ${data.pace.max} parallel graders in use${data.pace.allowed < data.pace.max ? " (slowed for the provider's limits)" : ""}`,
+    data.max_requests_per_minute && `at most ${data.max_requests_per_minute} requests a minute`,
+  ].filter(Boolean);
+  if (!pausedFor && !facts.length) return null;
+  return (
+    <div className={`grading-pace ${pausedFor ? "paused" : ""}`} role="status">
+      {pausedFor > 0 ? (
+        <p>
+          <Clock3 size={15} />
+          <span>
+            <b>The AI provider asked us to slow down.</b> Grading resumes in {pausedFor} s on its own; every answer stays queued and none are lost.
+          </span>
+        </p>
+      ) : null}
+      {facts.length > 0 && (
+        <p>
+          <Activity size={15} />
+          <span>{facts.join(" · ")}.</span>
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -2748,7 +2768,7 @@ function Guide() {
           {
             icon: Code2,
             title: "1. Build your banks",
-            text: "Add aptitude and reasoning questions in the Aptitude bank (four options, one answer, optional figure, CSV/JSON import). Use the tested problem library or import JSON packs with examples and hidden tests; validate expected outputs before publishing.",
+            text: "Add aptitude and reasoning questions in the Aptitude bank (four options, one answer, optional figure, CSV/JSON import). Use the tested problem library or import JSON packs with examples and hidden tests. Open any problem in the problem studio to see it as candidates do, run a reference solution, and edit its statement, tests, signature or starter code.",
           },
           {
             icon: Layers3,
@@ -2758,7 +2778,7 @@ function Guide() {
           {
             icon: Users,
             title: "3. Invite your candidates",
-            text: "Share the assessment code with your college coordinator. Candidates join with their name, roll number, course, and a private access PIN, then read the ready page, pass the system check and accept the rules before their timer starts.",
+            text: "Share the assessment code with your college coordinator. Candidates join with their name, roll number, and course, then read the ready page, pass the system check and accept the rules before their timer starts.",
           },
           {
             icon: Activity,

@@ -6,7 +6,8 @@ import time
 import uuid
 from pathlib import Path
 
-from sqlalchemy import Boolean, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, create_engine, event, inspect, text
+from sqlalchemy import (Boolean, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, create_engine, event, inspect,
+                        select, text)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -212,6 +213,7 @@ class Presence(Base):
 
 class ProctorMedia(Base):
     __tablename__ = "platform_proctor_media"
+    __table_args__ = (Index("ix_platform_proctor_media_compressed", "compressed_at", "created_at"),)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     candidate_id: Mapped[str] = mapped_column(ForeignKey("platform_candidates.id"), index=True)
     assessment_id: Mapped[str] = mapped_column(String(32), index=True)
@@ -220,6 +222,30 @@ class ProctorMedia(Base):
     path: Mapped[str] = mapped_column(String(300))
     size: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[float] = mapped_column(Float, default=now, index=True)
+    # Background compression (media_compaction): when this snapshot was processed,
+    # and its size before. NULL means not processed yet; a snapshot not worth
+    # re-encoding is marked too, with ``original_size == size``.
+    compressed_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    original_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class MaintenanceTask(Base):
+    """Shared state of a background maintenance task (one row per task), so several
+    API processes agree on its schedule, run it one at a time (lease) and stop it
+    for good when it fails (halted, until an administrator resumes it)."""
+    __tablename__ = "platform_maintenance"
+    name: Mapped[str] = mapped_column(String(40), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    halted_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    halted_reason: Mapped[str] = mapped_column(Text, default="")
+    lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lease_until: Mapped[float | None] = mapped_column(Float, nullable=True)
+    next_run_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_started_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_finished_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_result: Mapped[dict] = mapped_column(JSON, default=dict)
+    totals: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[float] = mapped_column(Float, default=now)
 
 
 class CameraExemption(Base):
@@ -276,6 +302,37 @@ class ImportedProblem(Base):
     id: Mapped[str] = mapped_column(String(100), primary_key=True)
     payload: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[float] = mapped_column(Float, default=now)
+
+
+class ProblemEdit(Base):
+    """An administrator's edited version of a bank problem (problem studio).
+
+    The original (installed library files or the imported pack) is never modified,
+    so an edit can always be undone by deleting this row. ``payload`` is a complete
+    canonical pack; an edit of a library problem may keep hidden tests as
+    ``{"name", "library": <file stem>}`` references to its installed test files.
+    Published assessments are unaffected: they judge their own frozen snapshot.
+    """
+    __tablename__ = "platform_problem_edits"
+    problem_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSON)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[float] = mapped_column(Float, default=now)
+    updated_at: Mapped[float] = mapped_column(Float, default=now)
+    updated_by: Mapped[str] = mapped_column(String(32), default="")
+
+
+def maintenance_state(db, name: str) -> MaintenanceTask:
+    """The task's shared state row, created on first use and locked for this transaction."""
+    state = db.scalar(select(MaintenanceTask).where(MaintenanceTask.name == name).with_for_update())
+    if state is None:
+        from sqlalchemy.dialects.postgresql import insert as postgres_insert
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+        insert = sqlite_insert if db.bind.dialect.name == "sqlite" else postgres_insert
+        db.execute(insert(MaintenanceTask).values(name=name, enabled=True, halted_reason="", last_result={}, totals={},
+                                                  updated_at=now()).on_conflict_do_nothing(index_elements=["name"]))
+        state = db.scalar(select(MaintenanceTask).where(MaintenanceTask.name == name).with_for_update())
+    return state
 
 
 class ProblemSnapshot(Base):
@@ -356,12 +413,17 @@ class Database:
                 "platform_candidates": {"joined_at": "FLOAT", "attempt_state": "JSON"},
                 "platform_submissions": {"diagnostic": "TEXT"},
                 "platform_events": {"severity": "VARCHAR(10) NOT NULL DEFAULT 'info'", "round": "VARCHAR(16)"},
+                # Background snapshot compression (nullable: older releases simply ignore them).
+                "platform_proctor_media": {"compressed_at": "FLOAT", "original_size": "INTEGER"},
             }
             for table, columns in additions.items():
                 present = {c["name"] for c in inspect(connection).get_columns(table)}
                 for name, definition in columns.items():
                     if name not in present:
                         connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {definition}"))
+            # New databases get it from the model; existing ones once their columns exist.
+            connection.execute(text("CREATE INDEX IF NOT EXISTS ix_platform_proctor_media_compressed "
+                                    "ON platform_proctor_media (compressed_at, created_at)"))
             if version is None:
                 connection.execute(text(f"INSERT INTO platform_schema_version (id, version) VALUES (1, {SCHEMA_VERSION})"))
             elif version < SCHEMA_VERSION:

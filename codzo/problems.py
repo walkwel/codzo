@@ -135,6 +135,9 @@ class Problem:
     hidden: list[TestCase]
     directory: Path | None = None
     unsupported: dict[str, str] = field(default_factory=dict)
+    # Administrator-written starter templates (problem studio); languages without
+    # one show the template generated from the signature.
+    starter_overrides: dict[str, str] = field(default_factory=dict)
 
     @property
     def tests(self) -> list[TestCase]:
@@ -143,8 +146,11 @@ class Problem:
     def supports(self, lang_id: str) -> bool:
         return lang_id in self.languages
 
-    def starter_code(self) -> dict[str, str]:
+    def generated_starter_code(self) -> dict[str, str]:
         return {lang: codegen.starter_code(self.signature, lang) for lang in self.languages}
+
+    def starter_code(self) -> dict[str, str]:
+        return {lang: self.starter_overrides.get(lang) or codegen.starter_code(self.signature, lang) for lang in self.languages}
 
 
 # ------------------------------------------------------------------------------------------

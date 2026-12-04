@@ -30,7 +30,8 @@ const RECOMMENDED = {
   lockdown: true,
   grace_seconds: 15,
   max_violations: 3,
-  // Many lab desktops have no webcam: use a camera where there is one.
+  // Optional by default: candidates may use a camera, nobody needs one to start.
+  // "Required" is the administrator's explicit choice.
   camera: "optional",
   screen: "off",
   snapshot_interval_seconds: 60,
@@ -48,14 +49,14 @@ const CAMERA_CHOICES = [
   ["off", "Not included", null, "No camera check and no photos. Candidates start without a camera."],
   [
     "optional",
-    "When available",
-    "Best for lab desktops",
-    "Computers with a working camera use it. Candidates without one confirm it on the ready page and continue; the live monitor shows who.",
+    "Optional",
+    "Default",
+    "Candidates may turn on their camera for periodic photos, or start without it. The live monitor shows who started without one.",
   ],
   [
     "required",
     "Required",
-    null,
+    "Strict",
     "No camera, no start; a camera that stops counts as leaving the window. The live monitor can allow candidates without one, singly or in bulk.",
   ],
 ];
@@ -81,7 +82,7 @@ const READY_DEFAULT = {
   dos: [
     "Use a laptop or desktop with a stable internet connection and a charged battery.",
     "Keep this window in full screen until you finish the whole assessment.",
-    "Keep your face clearly visible to the camera in a well-lit room.",
+    "If your camera is on, keep your face clearly visible in a well-lit room.",
     "Answer every question yourself. Your work is saved automatically.",
   ],
   donts: [
@@ -108,7 +109,7 @@ function initialForm(initial) {
       join_code: "",
       allow_written: false,
       rounds: {
-        aptitude: { enabled: true, title: "Aptitude & reasoning", duration_minutes: 30, shuffle_questions: true, shuffle_options: true, negative_marking: 0, same_for_all_sets: true, questions: [] },
+        aptitude: { enabled: true, title: "Aptitude & Technical questionnaire ", duration_minutes: 30, shuffle_questions: true, shuffle_options: true, negative_marking: 0, same_for_all_sets: true, questions: [] },
         coding: { enabled: true, title: "Coding", duration_minutes: 60 },
       },
       sets: ["Set A", "Set B", "Set C"].map((name) => ({ name, problems: [], aptitude: [] })),
@@ -129,7 +130,7 @@ function initialForm(initial) {
     join_code: initial.join_code,
     allow_written: !!initial.allow_written,
     rounds: {
-      aptitude: { enabled: false, title: "Aptitude & reasoning", duration_minutes: 30, shuffle_questions: true, shuffle_options: true, negative_marking: 0, same_for_all_sets: true, questions: [], ...(rounds?.aptitude || {}) },
+      aptitude: { enabled: false, title: "Aptitude & Technical questionnaire ", duration_minutes: 30, shuffle_questions: true, shuffle_options: true, negative_marking: 0, same_for_all_sets: true, questions: [], ...(rounds?.aptitude || {}) },
       coding: { enabled: true, title: "Coding", duration_minutes: Math.min(initial.duration_minutes, 60), ...(rounds?.coding || {}), ...(rounds ? {} : { duration_minutes: initial.duration_minutes }) },
     },
     sets: initial.sets.map((s) => ({ ...s, problems: s.problems || [], aptitude: s.aptitude || [] })),
@@ -297,7 +298,7 @@ export default function AssessmentEditor({ initial, onClose, onSaved }) {
             )}
             <RoundCard
               icon={Brain}
-              title="Round 1 · Aptitude & reasoning"
+              title="Round 1 · Aptitude & Technical Questionnaire"
               text="Multiple-choice questions with four options and one answer. No feedback is shown; answers are scored on the server."
               config={aptitude}
               onToggle={(enabled) => round("aptitude", { enabled })}

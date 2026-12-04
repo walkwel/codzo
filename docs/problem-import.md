@@ -7,10 +7,40 @@ drivers, comparators and judge. They do not execute scripts or write problem fil
 The platform stores imported definitions in its database alongside the installed
 sample bank.
 
-An import creates an immutable problem ID. To correct or improve a question,
-create a new ID such as `sum-positive-values-v2`, review it and add it to a new
-assessment. Existing published assessment snapshots retain their original tests
-and scoring configuration. Never change expected answers during a live round.
+An import creates an immutable problem ID. To correct or improve a question, open it
+in the **problem studio** (below), or create a new ID such as `sum-positive-values-v2`.
+Existing published assessment snapshots retain their original tests and scoring
+configuration. Never change expected answers during a live round.
+
+## Problem studio: viewing and editing any problem
+
+Every problem in **Problem library** (installed or imported) opens in the problem
+studio:
+
+- **Candidate view** shows the problem exactly as candidates see it (statement,
+  examples, starter code in the same editor) and runs code against it: **Run code**
+  checks the examples, **Run all tests** adds the hidden tests, with every test's
+  input, expected output and actual output shown to the administrator. Runs use the
+  unsaved changes, so a reference solution can confirm edited expected outputs before
+  saving. Nothing a run does is recorded.
+- **Edit** changes the statement and details, the function signature, the languages,
+  per-language starter templates, examples, hidden tests, the comparison and limits.
+  The judge's *driver* (the generated program that reads each test, calls the
+  candidate's function and writes its result) is generated from the signature for
+  every language; the studio shows it read-only and regenerates it as the signature
+  changes. Renaming a parameter renames it in every test input. Problems checked by
+  an installed custom checker keep their signature and checker.
+- Test data is edited as JSON text and sent as typed, so 64-bit integers and long
+  decimals are never rounded by the browser. Hidden tests larger than 64 KB are not
+  loaded into the browser: the studio previews them and keeps them exactly as they
+  are (installed tests remain references to their files) unless they are replaced.
+- Every save is validated like an import (and, after a signature change, every
+  installed test is re-checked against the new signature). Saves use revisions, so
+  two administrators cannot overwrite each other's edits.
+- Edits are stored beside the original, which is never modified: **Restore original**
+  discards them. Draft and future assessments use the edited version when they are
+  published; published assessments keep judging the snapshot they were published
+  with. Edits and restores are recorded in the audit log.
 
 ## JSON contract
 
@@ -29,6 +59,7 @@ and scoring configuration. Never change expected answers during a live round.
 | `languages` | Nonempty array selected from `c`, `cpp`, `java`, `python`; defaults to all four. Unsupported signature/language combinations are excluded and reported in preview. |
 | `examples` | 1–20 visible test cases. |
 | `hidden_tests` | 1–500 private test cases used for submissions. |
+| `starter_code` | Optional `{"python": "...", "java": "..."}`: starter templates shown instead of the generated ones, for languages the problem offers. Each must keep the function's name; the judge's driver is always generated from `function`. |
 
 Each test case has `input`, `output`, and optionally `name` and `explanation`.
 `input` is an object keyed by every function parameter's exact name. `output` is

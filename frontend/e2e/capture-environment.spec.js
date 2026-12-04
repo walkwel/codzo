@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 const LAN = 'http://192.0.2.1:8099';
 const LOOPBACK = 'http://127.0.0.1:8099';
 const frontend = fileURLToPath(new URL('..', import.meta.url));
-const build = resolve(frontend, '../codzo/static/app');
+// WALKWEL_E2E_BUILD_DIR tests another build (for example an isolated QA build).
+const build = resolve(process.env.WALKWEL_E2E_BUILD_DIR || resolve(frontend, '../codzo/static/app'));
 const source = resolve(frontend, 'src/secure.js');
 const mime = {
   '.html': 'text/html; charset=utf-8',
@@ -210,38 +211,50 @@ for (const missing of ['camera', 'screen']) {
   });
 }
 
-// "When available": a computer whose camera is missing or broken still starts,
-// after one honest attempt and a confirmation the placement team can see.
-test('camera when available: a failed camera lets the candidate confirm and start', async ({ page }, testInfo) => {
-  await page.addInitScript(mockCapture, { cameras: 1, cameraError: { name: 'NotFoundError', message: 'Requested device not found' } });
+// "Optional" (the default): the candidate may start without ever turning the camera
+// on; nothing to confirm or toggle. Only "Required" blocks.
+test('optional camera: the candidate starts without turning it on, nothing to confirm', async ({ page }, testInfo) => {
+  await page.addInitScript(mockCapture, { cameras: 1 });
   const observed = await fixture(page, LOOPBACK, { camera: 'optional', screen: 'off' });
   const start = page.getByRole('button', { name: 'Start assessment', exact: true });
-  const noCamera = page.getByRole('checkbox', { name: /This computer has no working camera/ });
-  await expect(page.getByText('Camera · when available', { exact: true })).toBeVisible();
+  await expect(page.getByText('Camera · optional', { exact: true })).toBeVisible();
+  await expect(page.getByText('Optional for this assessment: turn it on for periodic photos, or start without it.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Enable camera', exact: true })).toBeEnabled();
+  await expect(page.getByRole('checkbox', { name: /no working camera/ })).toHaveCount(0);
   await acceptRules(page);
-  // One try first: the camera listed by the computer might simply work.
-  await expect(noCamera).toHaveCount(0);
-  await expect(start).toBeDisabled();
-  await expect(page.getByText(/Still needed: turning on your camera/)).toBeVisible();
-  await page.getByRole('button', { name: 'Enable camera', exact: true }).click();
-  await expect(page.getByText(/No camera was found\. Connect a webcam, then try again\. If it still does not work, you can continue/)).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeEnabled();
-  await expect(start).toBeDisabled();
-  await noCamera.check();
   await expect(start).toBeEnabled();
+  await expect(page.getByText(/Still needed/)).toHaveCount(0);
   await assertFits(page);
-  await page.screenshot({ path: testInfo.outputPath('camera-when-available-confirm.png'), fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath('camera-optional-ready.png'), fullPage: true });
   await start.click();
   await expect(page.getByText('Fixture: start recorded')).toBeVisible();
   const [body] = observed.bodies;
-  expect(body.consents.no_camera).toBe(true);
   expect(body.consents.camera).toBe(false);
+  // Still sent so a server on the previous release accepts the start as well.
+  expect(body.consents.no_camera).toBe(true);
   expect(body.client.camera_ready).toBe(false);
-  expect(body.client.camera_issue).toContain('No camera was found');
+  expect(body.client.camera_issue).toBe('The camera was not turned on');
+  // The camera was never requested.
+  expect(await page.evaluate(() => window.__captureCalls)).toEqual([]);
   expect(observed.errors).toEqual([]);
 });
 
-test('camera when available: no camera connected or no HTTPS needs no attempt', async ({ page }) => {
+test('optional camera: a camera that fails to start never blocks the start', async ({ page }) => {
+  await page.addInitScript(mockCapture, { cameras: 1, cameraError: { name: 'NotFoundError', message: 'Requested device not found' } });
+  const observed = await fixture(page, LOOPBACK, { camera: 'optional', screen: 'off' });
+  await page.getByRole('button', { name: 'Enable camera', exact: true }).click();
+  await expect(page.getByText(/No camera was found\. Connect a webcam, then try again\. If it still does not work, you can continue/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeEnabled();
+  await acceptRules(page);
+  await expect(page.getByRole('button', { name: 'Start assessment', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Start assessment', exact: true }).click();
+  await expect(page.getByText('Fixture: start recorded')).toBeVisible();
+  expect(observed.bodies[0].client.camera_ready).toBe(false);
+  expect(observed.bodies[0].client.camera_issue).toContain('No camera was found');
+  expect(observed.errors).toEqual([]);
+});
+
+test('optional camera: no camera connected or no HTTPS needs no attempt', async ({ page }) => {
   const observed = await fixture(page, LAN, { camera: 'optional', screen: 'off' });
   // Only an optional camera is affected, so there is no HTTPS error for the whole page.
   await expect(page.getByRole('alert').filter({ hasText: /HTTPS/ })).toHaveCount(0);
@@ -256,17 +269,34 @@ test('camera when available: no camera connected or no HTTPS needs no attempt', 
   expect(observed.errors).toEqual([]);
 });
 
-test('camera when available: a working camera is used with consent, no confirmation offered', async ({ page }) => {
+test('optional camera: a camera turned on is used with photo consent, or can be turned off again', async ({ page }, testInfo) => {
   await page.addInitScript(mockCapture, { cameras: 1 });
   const observed = await fixture(page, LOOPBACK, { camera: 'optional', screen: 'off' });
+  const start = page.getByRole('button', { name: 'Start assessment', exact: true });
   await page.getByRole('button', { name: 'Enable camera', exact: true }).click();
   await expect(page.locator('.camera-preview')).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: /This computer has no working camera/ })).toHaveCount(0);
-  await expect(page.getByRole('checkbox', { name: /periodic camera photos/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Start assessment', exact: true })).toBeDisabled();
-  await acceptRules(page);
-  await expect(page.getByRole('button', { name: 'Start assessment', exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: 'Start assessment', exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: /no working camera/ })).toHaveCount(0);
+  const photos = page.getByRole('checkbox', { name: /periodic camera photos/ });
+  await expect(photos).toBeVisible();
+  // Photos need consent; the camera can also simply be turned off again.
+  await page.getByRole('checkbox', { name: /I will follow the assessment rules/ }).check();
+  await expect(start).toBeDisabled();
+  await expect(page.getByText('Still needed: photo consent (or turn the camera off).')).toBeVisible();
+  await assertFits(page);
+  await page.screenshot({ path: testInfo.outputPath('camera-optional-on.png'), fullPage: true });
+  await page.getByRole('button', { name: 'Turn off', exact: true }).click();
+  await expect(page.locator('.camera-preview')).toHaveCount(0);
+  await expect(photos).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Enable camera', exact: true })).toBeEnabled();
+  await expect(start).toBeEnabled();
+  // Turned on again: used with consent.
+  await page.getByRole('button', { name: 'Enable camera', exact: true }).click();
+  await expect(page.locator('.camera-preview')).toBeVisible();
+  await expect(photos).not.toBeChecked();
+  await expect(start).toBeDisabled();
+  await photos.check();
+  await expect(start).toBeEnabled();
+  await start.click();
   await expect(page.getByText('Fixture: start recorded')).toBeVisible();
   expect(observed.bodies[0].client.camera_ready).toBe(true);
   expect(observed.bodies[0].consents).toMatchObject({ camera: true, no_camera: false });

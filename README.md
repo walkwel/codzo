@@ -1,11 +1,12 @@
 # Walkwel Assess
 
-A campus hiring assessment platform for **Walkwel Technology**, built around the existing self-hosted C, C++, Java and Python compiler. The original judge, language drivers, comparisons and go-judge sandbox remain the execution core.
+A configurable technical assessment platform for creating, running, evaluating and reviewing online tests. It supports timed rounds, a browser coding workspace, isolated code execution, optional written approaches and administrator monitoring. The coding judge is built around the existing self-hosted C, C++, Java and Python compiler; its language drivers, comparisons and go-judge sandbox remain the execution core.
 
 The application includes a branded candidate experience, a Monaco coding workspace and an administrator control center. Candidates join with an assessment code, name, roll/admission number, course and private PIN. The server assigns a balanced random question set and enforces a persistent deadline. Drafts autosave separately per problem and language; run checks examples and submit evaluates all tests through durable workers. Each problem counts only its latest submission, code or written; a new submission replaces the earlier one. Optional written/pseudocode answers receive strict, provisional OpenAI grades, with audited human review.
 
 Administrators author and schedule assessments, configure sets and marks, preview/import JSON problem packs, monitor candidates, inspect submitted source and verdicts, export CSV, record hiring decisions, grant audited time extensions and recover candidate access. Published assessments and test snapshots are immutable. Sessions, drafts, jobs and reports persist in PostgreSQL (SQLite for local development).
 
+- [Project overview](PROJECT_OVERVIEW.md)
 - [Platform plan and edge cases](docs/platform-plan.md)
 - [Deployment, configuration and backups](docs/deployment.md)
 - [JSON problem import and generation prompt](docs/problem-import.md)

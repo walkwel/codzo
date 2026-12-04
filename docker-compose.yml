@@ -1,7 +1,7 @@
 name: codzo
 
 x-platform-environment: &platform-environment
-  CODZO_DATABASE_URL: postgresql+psycopg://walkwel:${CODZO_DB_PASSWORD:?Set CODZO_DB_PASSWORD in .env}@database:5432/walkwel
+  CODZO_DATABASE_URL: ${CODZO_DATABASE_URL_DOCKER:?Set CODZO_DATABASE_URL_DOCKER in .env}
   CODZO_ADMIN_USERNAME: ${CODZO_ADMIN_USERNAME:-admin}
   CODZO_ADMIN_PASSWORD: ${CODZO_ADMIN_PASSWORD:?Set CODZO_ADMIN_PASSWORD in .env}
   CODZO_COOKIE_SECURE: ${CODZO_COOKIE_SECURE:-false}
@@ -22,24 +22,13 @@ x-platform-environment: &platform-environment
   CODZO_WRITTEN_MAX_ATTEMPTS: ${CODZO_WRITTEN_MAX_ATTEMPTS:-5}
   CODZO_WRITTEN_GRADE_DELAY_SECONDS: ${CODZO_WRITTEN_GRADE_DELAY_SECONDS:-90}
   CODZO_WRITTEN_TEMPERATURE: ${CODZO_WRITTEN_TEMPERATURE:-}
+  CODZO_WRITTEN_MAX_REQUESTS_PER_MINUTE: ${CODZO_WRITTEN_MAX_REQUESTS_PER_MINUTE:-0}
+  # Background snapshot compression runs in the api service (it mounts the snapshots).
+  CODZO_MEDIA_COMPACTION: ${CODZO_MEDIA_COMPACTION:-on}
+  CODZO_MEDIA_COMPACTION_INTERVAL_MINUTES: ${CODZO_MEDIA_COMPACTION_INTERVAL_MINUTES:-15}
+  CODZO_MEDIA_COMPACTION_MAX_CPU: ${CODZO_MEDIA_COMPACTION_MAX_CPU:-75}
 
 services:
-  database:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_DB: walkwel
-      POSTGRES_USER: walkwel
-      POSTGRES_PASSWORD: ${CODZO_DB_PASSWORD:?Set CODZO_DB_PASSWORD in .env}
-    volumes:
-      - platform-db:/var/lib/postgresql/data
-    healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U walkwel -d walkwel']
-      interval: 5s
-      timeout: 3s
-      retries: 20
-    networks: [database]
-    restart: unless-stopped
-
   # Privileged executor: keep private; use a dedicated judge host in production.
   sandbox:
     build:
@@ -54,6 +43,7 @@ services:
       - -file-timeout=30m
       - -src-prefix=/problems
       - -auth-token=${CODZO_SANDBOX_TOKEN:?Set CODZO_SANDBOX_TOKEN in .env}
+      - -silent
     volumes:
       - ./problems:/problems:ro
     networks: [judge]
@@ -67,8 +57,6 @@ services:
         com.walkwel.codzo.managed: "true"
     image: codzo/api:latest
     depends_on:
-      database:
-        condition: service_healthy
       sandbox:
         condition: service_started
     environment:
@@ -85,7 +73,7 @@ services:
       timeout: 5s
       start_period: 20s
       retries: 6
-    networks: [web, database, judge]
+    networks: [web, judge]
     restart: unless-stopped
 
   frontend:
@@ -120,7 +108,7 @@ services:
       CODZO_WORKER_CONCURRENCY: ${CODZO_WORKER_CONCURRENCY:-2}
     volumes:
       - ./problems:/app/problems:ro
-    networks: [database, judge, grading]
+    networks: [judge, grading]
     restart: unless-stopped
     stop_grace_period: 60s
 
@@ -140,8 +128,6 @@ volumes:
 
 networks:
   web:
-  database:
-    internal: true
   judge:
     internal: true
   # Only trusted platform workers need outbound HTTPS for written grading.

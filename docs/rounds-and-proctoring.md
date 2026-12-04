@@ -49,7 +49,8 @@ notice if a figure ever fails to load. Through the API, `same_for_all_sets` defa
    the overall timer and the first round, then enters the secure window. If the camera
    stops or cannot start, the page says why (blocked by the site or by the operating
    system, missing, or in use by another app). With a required camera, Start waits until it
-   is back on; with a camera *when available*, see [Cameras](#cameras).
+   is back on; with an *optional* camera (the default), Start never waits for it, see
+   [Cameras](#cameras).
 3. **Round 1 – aptitude**: question palette (answered / marked for review / not answered /
    not visited) with filters, section tabs, one selection per question, change or clear at
    any time, no correctness feedback. Keyboard: `1`–`4` choose, `←`/`→` move, `M` marks for
@@ -102,14 +103,18 @@ messages, single-tab check) reconnects automatically.
 ## Cameras
 
 Each assessment chooses whether it uses a camera at all, and how strictly (wizard step
-**Secure window**, setting **Camera**). Many lab desktops have no webcam, and some cameras
-are present but will not start.
+**Secure window**, setting **Camera**). The camera is **optional by default**: nobody
+needs one to start. Making it strict is the administrator's explicit choice (**Required**).
+Many lab desktops have no webcam, and some cameras are present but will not start.
 
-| Camera | Candidates with a working camera | Candidates without one |
+| Camera | Candidates who turn the camera on | Candidates who do not (or cannot) |
 | --- | --- | --- |
 | **Not included** | No camera check and no photos. | Start normally. |
-| **When available** (the wizard's default) | The camera is used, with consent: identity photo, periodic snapshots, live view. | After one honest attempt (skipped when the computer reports no camera, the link is not HTTPS or the browser cannot capture), the candidate confirms that the computer has no working camera and starts. The reason is recorded (`camera_unavailable`, medium) and the live monitor shows a **No camera** badge. |
-| **Required** | No camera, no start; a camera that stops opens the grace countdown. | Wait on the ready page until an administrator allows them (below). |
+| **Optional** (the default, also for API-created assessments that do not set it) | Used with consent to photos: identity photo, periodic snapshots, live view. A camera turned on by mistake can be turned off again on the ready page. | Start without it: nothing to confirm or toggle. The start is recorded for administrators (`camera_unavailable`, *info*, with the reason when the browser knows one) and the live monitor shows a **No camera** badge. |
+| **Required** (strict) | No camera, no start; a camera that stops opens the grace countdown. | Wait on the ready page until an administrator allows them (below). |
+
+The platform never records sound: neither the camera nor screen sharing asks for the
+microphone.
 
 ### Allowing candidates without a camera
 
@@ -128,21 +133,22 @@ access**:
 - **Allowed**: every allowance, with its reason.
 
 One candidate at a time still works from their live view (**Actions → Continue without a
-camera**). For an allowed candidate the camera becomes *when available*: used if it works,
+camera**). For an allowed candidate the camera becomes *optional*: used if it works,
 never a countdown. An open camera countdown closes at once, and every allowance is recorded
 in the candidate's timeline (`camera_exempted`) and the audit log.
 
 ### Changing the rule after publishing
 
 Questions and marks freeze when an assessment is published, but its camera rule can still
-change from **Camera access** in the live monitor. Relaxing it (Required → When available →
+change from **Camera access** in the live monitor. Relaxing it (Required → Optional →
 Not included) is always possible and applies to everyone at once: open camera countdowns
 close, and with *Not included* running tests stop taking photos and release the camera. A
 stricter rule is possible only until the first candidate starts, so nobody is stopped
 mid-test. Every change is audited (`assessment.camera`).
 
-With *when available*, a camera that stops mid-test is recorded and the candidate is invited
-to turn it on again from the camera panel; it never opens a countdown or auto-submits.
+With an *optional* camera, a camera that stops mid-test is recorded (`camera_ended`,
+medium) and the candidate is invited to turn it on again from the camera panel; it never
+opens a countdown or auto-submits.
 Screen sharing is unchanged: when required, the entire screen must be shared. If
 re-entering full screen used up the click, the restore asks for one more click to open the
 screen picker; when the operating system blocks screen recording, the page says where to

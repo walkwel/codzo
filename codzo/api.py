@@ -41,6 +41,8 @@ from .platform.security import bootstrap, require_admin, validate_origin
 from .platform.router import router as platform_router
 from .platform.aptitude import router as aptitude_router
 from .platform.proctoring import router as proctoring_router
+from .platform.problem_studio import router as problem_studio_router
+from .platform.media_compaction import MediaCompactor, router as media_compaction_router
 from .platform.worker import EvaluationWorkers
 from .platform.written_grading import WrittenGrader
 
@@ -65,9 +67,15 @@ async def lifespan(app: FastAPI):
     if os.getenv("CODZO_WORKER_ENABLED", "true").lower() in {"1", "true", "yes"}:
         workers.start()
     app.state.workers = workers
+    # Background snapshot compression runs where the snapshots are stored (this API
+    # process), in its own low-priority child process; CODZO_MEDIA_COMPACTION=off disables it.
+    compactor = MediaCompactor(app)
+    compactor.start()
+    app.state.media_compactor = compactor
     try:
         yield
     finally:
+        await compactor.stop()
         await workers.stop()
         await sandbox.close()
         app.state.platform.close()
@@ -78,6 +86,8 @@ app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
 app.include_router(platform_router)
 app.include_router(aptitude_router)
 app.include_router(proctoring_router)
+app.include_router(problem_studio_router)
+app.include_router(media_compaction_router)
 app.mount("/assets", StaticFiles(directory=STATIC / "app" / "assets", check_dir=False), name="platform-assets")
 
 LARGE_BODY_PATHS = {"/api/platform/admin/problems/import", "/api/platform/admin/problems/preview",
@@ -85,7 +95,8 @@ LARGE_BODY_PATHS = {"/api/platform/admin/problems/import", "/api/platform/admin/
 
 
 def body_limit(path: str) -> int:
-    if path in LARGE_BODY_PATHS:
+    # Problem imports and problem studio drafts (inline tests up to the 8 MiB pack limit).
+    if path in LARGE_BODY_PATHS or (path.startswith("/api/platform/admin/problems/") and path.endswith(("/studio", "/check", "/run"))):
         return 8 * 1024 * 1024
     if path.startswith("/api/platform/admin/aptitude/questions"):
         return 1024 * 1024  # questions may carry a figure image
