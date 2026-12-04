@@ -29,9 +29,8 @@ x-platform-environment: &platform-environment
   CODZO_MEDIA_COMPACTION_MAX_CPU: ${CODZO_MEDIA_COMPACTION_MAX_CPU:-75}
 
 services:
-  # Enable with --profile vps for a single-host PostgreSQL deployment.
+  # PostgreSQL runs on a private network with the API and worker.
   database:
-    profiles: [vps]
     image: postgres:17-alpine
     environment:
       POSTGRES_DB: walkwel
@@ -75,6 +74,8 @@ services:
         com.walkwel.codzo.managed: "true"
     image: codzo/api:latest
     depends_on:
+      database:
+        condition: service_healthy
       sandbox:
         condition: service_started
     environment:

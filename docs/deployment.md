@@ -53,15 +53,14 @@ To run the non-sandbox tests without installing Python on the host, use the test
 docker compose --profile test run --build --rm test
 ```
 
-Compose builds separate backend, frontend and test images from `docker/backend.Dockerfile`, `docker/frontend.Dockerfile` and `docker/test.Dockerfile`. The frontend container serves the built application with Nginx and proxies API, documentation and playground requests to the private API container. The API connects to the PostgreSQL URL configured in `.env`; the worker and frontend wait for the API health check. The VPS overlay below adds database readiness ordering and keeps PostgreSQL on its own private network. Proctoring snapshots (administrator-only JPEGs) persist in `platform-media` mounted at `/app/data/media`. The sandbox and API have no host ports; the frontend binds host loopback only. Put an HTTPS reverse proxy on that host for external access. Monaco and other frontend assets are served from the frontend image, without a public editor CDN.
+Compose builds separate backend, frontend and test images from `docker/backend.Dockerfile`, `docker/frontend.Dockerfile` and `docker/test.Dockerfile`. The frontend container serves the built application with Nginx and proxies API, documentation and playground requests to the private API container. PostgreSQL is included in the default Compose stack, and the API waits for its health check before starting. The worker and frontend wait for the API health check. Proctoring snapshots (administrator-only JPEGs) persist in `platform-media` mounted at `/app/data/media`. The sandbox and API have no host ports; the frontend binds host loopback only. Put an HTTPS reverse proxy on that host for external access. Monaco and other frontend assets are served from the frontend image, without a public editor CDN.
 
-### PostgreSQL in Docker on a single VPS
+### PostgreSQL in Docker
 
-The base Compose file connects to the PostgreSQL URL in `CODZO_DATABASE_URL_DOCKER`. For PostgreSQL on the same VPS, set the URL to `postgresql+psycopg://walkwel:<URL-safe CODZO_DB_PASSWORD>@database:5432/walkwel` and enable the `vps` profile. It starts PostgreSQL 17 on a private network shared with the API and worker, and stores data in `platform-db` without publishing port 5432. Start the database and wait for its health check, then start the app:
+The default Compose stack starts PostgreSQL 17 on a private network shared with the API and worker, and stores data in `platform-db` without publishing port 5432. Set `CODZO_DB_PASSWORD` in `.env`; `CODZO_DATABASE_URL_DOCKER` should use the `database` hostname and the `walkwel` database and user. The example `.env` already has this URL. Start the entire stack with:
 
 ```sh
-docker compose --env-file .env --profile vps up -d --wait database
-docker compose --env-file .env --profile vps up --build -d
+docker compose up --build -d
 ```
 
 Keep the frontend bound to loopback and point the host HTTPS reverse proxy at `127.0.0.1:8077`. Set `CODZO_PUBLIC_ORIGIN` to the public HTTPS origin and `CODZO_COOKIE_SECURE=true`.
