@@ -16,13 +16,13 @@ Administrators author and schedule assessments, configure sets and marks, previe
 
 ## Quick start
 
-For a Docker deployment, ensure the PostgreSQL container is attached to the external `common-backend` Docker network. Copy `.env.example` to `.env`, set `CODZO_DATABASE_URL_DOCKER` and unique administrator and sandbox secrets, then run:
+For a Docker deployment, ensure the existing `common-postgres` container and database are available. Copy `.env.example` to `.env`, set `CODZO_DATABASE_URL_DOCKER` and unique administrator and sandbox secrets, then run:
 
-```powershell
-docker compose up --build -d
+```sh
+sh scripts/deploy-compose.sh
 ```
 
-Open <http://localhost:8077/admin> to sign in as an administrator (candidates sign in at <http://localhost:8077>). The initial administrator password comes from your environment; there is no shared default password. PostgreSQL is reached over the private Docker network; the sandbox is also private. Configure HTTPS and secure cookies before inviting external candidates. See the deployment guide before replacing an existing Compose installation.
+Open <http://localhost:8077/admin> to sign in as an administrator (candidates sign in at <http://localhost:8077>). The initial administrator password comes from your environment; there is no shared default password. All Compose services share `codzo-net`; PostgreSQL is also reached over `common-backend`. Configure HTTPS and secure cookies before inviting external candidates. See the deployment guide before replacing an existing Compose installation.
 
 For this existing Windows checkout, the compiler sandbox can continue running while the new local platform uses another port:
 
@@ -178,8 +178,9 @@ disable C for that problem; the other three languages support any nesting.
 
 ## Production notes
 
-* **Never expose go-judge** (port 5050): it runs whatever it is sent. Keep it on a private
-  network, start it with `-auth-token`, and give it a dedicated VM — it needs a privileged container.
+* **Never publish go-judge** (port 5050): it runs whatever it is sent. The sandbox shares
+  `codzo-net` with the other Compose services, so treat containers on that network as trusted.
+  Keep the auth token enabled and use a dedicated VM for production — the sandbox needs a privileged container.
 * **No swap on judge hosts**, otherwise memory-limit violations thrash instead of failing fast.
   `sandbox/entrypoint.sh` already keeps sandboxes out of swap on Docker Desktop.
 * **Fair timing**: run real assessments on dedicated Linux hosts, with `-parallelism` ≤

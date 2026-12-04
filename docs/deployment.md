@@ -36,13 +36,13 @@ For frontend hot reload, run `npm.cmd run dev` from `frontend` and use the Vite 
 
 Docker Desktop on Windows or Docker Engine on a Linux host must be running. The sandbox needs privileged execution to create its namespaces and cgroups.
 
-1. Ensure the existing `common-postgres` container is attached to the external Docker network `common-backend`, and that its database and login are provisioned.
+1. Ensure the existing `common-postgres` container is running and its database and login are provisioned.
 2. Copy `.env.example` to `.env`, set `CODZO_DATABASE_URL_DOCKER` to the PostgreSQL URL using host `common-postgres`, and generate unique values for `CODZO_ADMIN_PASSWORD` and `CODZO_SANDBOX_TOKEN`. URL-encode credentials if they contain reserved URL characters. The administrator account is created on first initialization; later changing the bootstrap environment is not a password reset.
 3. Set `CODZO_PUBLIC_ORIGIN` to the exact browser origin, including scheme and port. The sample uses `http://localhost:8077`; use that address consistently. `CODZO_API_PORT` is the published frontend port (the variable name is retained for compatibility); changing it also requires updating the origin.
 4. Start and inspect services:
 
-```powershell
-docker compose up --build -d
+```sh
+sh scripts/deploy-compose.sh
 docker compose ps
 docker compose logs --tail 100 api worker
 ```
@@ -53,14 +53,14 @@ To run the non-sandbox tests without installing Python on the host, use the test
 docker compose --profile test run --build --rm test
 ```
 
-Compose builds separate backend, frontend and test images from `docker/backend.Dockerfile`, `docker/frontend.Dockerfile` and `docker/test.Dockerfile`. The frontend container serves the built application with Nginx and proxies API, documentation and playground requests to the private API container. The API and worker connect to the separately managed PostgreSQL container over `common-backend`; the sandbox stays on its private judge network. The worker and frontend wait for the API health check. Proctoring snapshots (administrator-only JPEGs) persist in `platform-media` mounted at `/app/data/media`. The API has no host port; the frontend binds host loopback only. Put an HTTPS reverse proxy on that host for external access. Monaco and other frontend assets are served from the frontend image, without a public editor CDN.
+Compose builds separate backend, frontend and test images from `docker/backend.Dockerfile`, `docker/frontend.Dockerfile` and `docker/test.Dockerfile`. All services join `codzo-net`; the API and worker also connect to the separately managed PostgreSQL container over `common-backend`. The sandbox additionally joins the internal `judge` network, and the worker joins `grading` for outbound HTTPS. The worker and frontend wait for the API health check. Proctoring snapshots (administrator-only JPEGs) persist in `platform-media` mounted at `/app/data/media`. The API has no host port; the frontend binds host loopback only. Put an HTTPS reverse proxy on that host for external access. Monaco and other frontend assets are served from the frontend image, without a public editor CDN. Because the privileged sandbox shares `codzo-net`, treat containers on that network as trusted and never publish sandbox port 5050.
 
 ### PostgreSQL in Docker
 
-The PostgreSQL service is managed separately from this Compose project. Attach `common-postgres` and the Codzo API/worker to the existing user-defined `common-backend` network; Docker then resolves `common-postgres` to that container. Set `CODZO_DATABASE_URL_DOCKER` in `.env` to the correct account and database, for example `postgresql+psycopg://postgres:<password>@common-postgres:5432/codzo`. Do not use `127.0.0.1`: inside the API container that points back to the API itself. Start Codzo with:
+The PostgreSQL service is managed separately from this Compose project. `scripts/deploy-compose.sh` creates the user-defined `common-backend` network if needed, connects the existing `common-postgres` container to it, and starts Compose; the API and worker are attached to the same network by `docker-compose.yml`. Docker resolves `common-postgres` to that container. Set `CODZO_DATABASE_URL_DOCKER` in `.env` to the correct account and database, for example `postgresql+psycopg://postgres:<password>@common-postgres:5432/codzo`. Do not use `127.0.0.1`: inside the API container that points back to the API itself.
 
 ```sh
-docker compose up --build -d
+sh scripts/deploy-compose.sh
 ```
 
 Keep the frontend bound to loopback and point the host HTTPS reverse proxy at `127.0.0.1:8077`. Set `CODZO_PUBLIC_ORIGIN` to the public HTTPS origin and `CODZO_COOKIE_SECURE=true`.
