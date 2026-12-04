@@ -1,0 +1,1 @@
+ .\.venv\Scripts\python.exe -m uvicorn codzo.api:app --env-file .env --host 127.0.0.1 --port 8078 --timeout-keep-alive 6
