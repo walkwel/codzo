@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import {
   ArrowRight,
-  ArrowUpRight,
   BookOpen,
   Check,
   CheckCircle2,
@@ -23,6 +22,9 @@ import { api } from "./api";
 import { Alert, Brand, Button, Field, Loading } from "./ui";
 const Admin = lazy(() => import("./Admin"));
 const Candidate = lazy(() => import("./Candidate"));
+
+// "/" is the candidate sign-in only; administrators sign in at "/admin".
+const isAdminPath = () => location.pathname.replace(/\/+$/, "") === "/admin";
 
 export default function App() {
   const [session, setSession] = useState(undefined),
@@ -52,7 +54,6 @@ export default function App() {
   const logout = async () => {
     await api("/logout", { method: "POST" });
     setSession({ role: null });
-    location.hash = "";
   };
   if (!session) return <Loading />;
   if (session.role === "admin")
@@ -71,9 +72,7 @@ export default function App() {
 }
 
 function Entry({ onLogin, connectionError }) {
-  const [mode, setMode] = useState(
-    location.hash.includes("admin") ? "admin" : "candidate",
-  );
+  const mode = isAdminPath() ? "admin" : "candidate";
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const [form, setForm] = useState({
@@ -109,11 +108,6 @@ function Entry({ onLogin, connectionError }) {
       setBusy(false);
     }
   };
-  const changeMode = (value) => {
-    setMode(value);
-    setError("");
-    location.hash = value === "admin" ? "admin" : "";
-  };
   return (
     <div className="entry">
       <nav className="entry-nav">
@@ -123,13 +117,6 @@ function Entry({ onLogin, connectionError }) {
             <span className="live-dot" />
             Built for your next big move
           </span>
-          <button
-            className="text-button"
-            onClick={() => changeMode(mode === "admin" ? "candidate" : "admin")}
-          >
-            {mode === "admin" ? "Candidate access" : "Admin access"}
-            <ArrowUpRight size={15} />
-          </button>
         </div>
       </nav>
       <main className="entry-main">
@@ -254,22 +241,6 @@ function Entry({ onLogin, connectionError }) {
                 ? "Sign in to create opportunities and discover talent."
                 : "Enter your details to join your coding assessment."}
             </p>
-            <div className="segmented">
-              <button
-                className={mode === "candidate" ? "selected" : ""}
-                onClick={() => changeMode("candidate")}
-              >
-                <Code2 size={15} />
-                Candidate
-              </button>
-              <button
-                className={mode === "admin" ? "selected" : ""}
-                onClick={() => changeMode("admin")}
-              >
-                <ShieldCheck size={15} />
-                Administrator
-              </button>
-            </div>
             <form onSubmit={submit}>
               <Alert>{error || connectionError}</Alert>
               {mode === "candidate" ? (

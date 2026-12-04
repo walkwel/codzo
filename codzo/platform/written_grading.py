@@ -301,7 +301,7 @@ def _number_setting(name: str, default: int, minimum: int, maximum: int) -> int:
     return min(maximum, max(minimum, value))
 
 
-REASONING_MODEL_PREFIXES = ("o1", "o3", "o4", "gpt-5")
+REASONING_MODEL_PREFIXES = ("o1", "o3", "o4", "gpt-5", "gpt-6")
 
 
 def sampling_temperature(model: str) -> float | None:
@@ -452,6 +452,9 @@ class WrittenGrader:
             segments = []
             for item in body.get("output", []):
                 if item.get("type") != "message":
+                    continue
+                if item.get("phase") == "commentary":
+                    # GPT-6 models can narrate before answering; only the final answer carries the grade.
                     continue
                 for part in item.get("content", []):
                     if part.get("type") == "refusal":

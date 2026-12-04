@@ -925,11 +925,8 @@
   .entry-card > p {
     font-size: 14px;
   }
-  .segmented {
-    margin: 22px 0 20px;
-  }
-  .segmented > button {
-    font-size: 13px;
+  .entry-card > form {
+    margin-top: 24px;
   }
   .entry-card input {
     font-size: 15px;

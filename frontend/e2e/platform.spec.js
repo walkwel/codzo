@@ -36,7 +36,7 @@ async function captureSurface(page, testInfo, name, widths = [1440, 1280, 390]) 
 }
 
 async function adminLogin(page, testInfo) {
-  await page.goto('/#admin');
+  await page.goto('/admin');
   await expect(page.getByLabel('Username', { exact: true })).toBeVisible();
   await captureSurface(page, testInfo, 'admin-login');
   await page.getByLabel('Username', { exact: true }).fill(adminUsername);

@@ -181,7 +181,7 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     await (await admin.request.get("/__qa__/provider-calls")).json();
   const initialProviderCount = (await providerCalls()).count;
   try {
-    await admin.goto("/#admin");
+    await admin.goto("/admin");
     await admin.getByLabel("Username", { exact: true }).fill(adminUsername);
     await admin.getByLabel("Password", { exact: true }).fill(adminPassword);
     await admin.getByRole("button", { name: "Enter your workspace" }).click();

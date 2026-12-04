@@ -241,7 +241,9 @@ async def submit(request: Request, body: SubmissionRequest) -> SubmissionResult:
         raise HTTPException(400, str(e)) from e
 
 
+# One single-page app: "/" is the candidate sign-in, "/admin" the administrator sign-in.
 @app.get("/", include_in_schema=False)
+@app.get("/admin", include_in_schema=False)
 async def platform_home() -> FileResponse:
     index = STATIC / "app" / "index.html"
     if not index.exists():

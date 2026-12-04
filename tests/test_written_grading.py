@@ -284,6 +284,7 @@ def test_incomplete_response_explains_output_token_limit(monkeypatch):
 
 @pytest.mark.parametrize("model,env,expected", [
     ("gpt-4o", {}, 0.0), ("gpt-4.1-mini", {}, 0.0), ("o4-mini", {}, None), ("gpt-5-mini", {}, None),
+    ("gpt-6-luna", {}, None),
     ("gpt-4o", {"CODZO_WRITTEN_TEMPERATURE": "none"}, None), ("gpt-4o", {"CODZO_WRITTEN_TEMPERATURE": "0.2"}, 0.2),
     ("gpt-4o", {"CODZO_WRITTEN_REASONING_EFFORT": "low"}, None),
 ])
@@ -299,6 +300,14 @@ def test_deterministic_temperature_only_where_supported(monkeypatch, grade, mode
         assert payload.get("temperature") == expected
         return httpx.Response(200, json=provider_reply(grade))
     assert run_grade(monkeypatch, handler, policy={"provider": "openai", "model": model, "rubric_version": RUBRIC_VERSION})["score"] == 100
+
+
+def test_commentary_message_before_the_final_answer_is_ignored(monkeypatch, grade):
+    reply = provider_reply(grade)
+    reply["output"].insert(0, {"type": "message", "phase": "commentary", "role": "assistant", "content": [
+        {"type": "output_text", "text": "We need to output the JSON schema. Classify each criterion."}]})
+    reply["output"][-1]["phase"] = "final_answer"
+    assert run_grade(monkeypatch, lambda _: httpx.Response(200, json=reply))["score"] == 100
 
 
 @pytest.mark.parametrize("body", [

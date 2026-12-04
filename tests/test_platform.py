@@ -83,6 +83,15 @@ def test_sessions_require_auth_and_store_only_opaque_token_hashes(platform):
         assert all(row.token_hash != platform.admin.cookies[COOKIE] for row in sessions)
 
 
+def test_admin_sign_in_page_is_served_by_the_same_app_as_the_candidate_home(platform):
+    # "/" is the candidate sign-in and "/admin" the administrator sign-in; the page picks the form from its URL.
+    anonymous = TestClient(platform.app)
+    home, admin = anonymous.get("/"), anonymous.get("/admin")
+    assert admin.status_code == home.status_code
+    assert admin.content == home.content
+    assert anonymous.get("/admin/", follow_redirects=False).headers.get("location", "").endswith("/admin")
+
+
 def test_cross_origin_mutations_are_blocked(platform):
     response = platform.admin.post(PREFIX + "/logout", headers={"Origin": "https://attacker.example"})
     assert response.status_code == 403

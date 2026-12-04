@@ -22,7 +22,7 @@ For a fresh Docker deployment, copy `.env.example` to `.env`, set unique databas
 docker compose up --build -d
 ```
 
-Open <http://localhost:8077> and choose **Admin access**. The initial administrator password comes from your environment; there is no shared default password. The database and sandbox are private services. Configure HTTPS and secure cookies before inviting external candidates. See the deployment guide before replacing an existing Compose installation.
+Open <http://localhost:8077/admin> to sign in as an administrator (candidates sign in at <http://localhost:8077>). The initial administrator password comes from your environment; there is no shared default password. The database and sandbox are private services. Configure HTTPS and secure cookies before inviting external candidates. See the deployment guide before replacing an existing Compose installation.
 
 For this existing Windows checkout, the compiler sandbox can continue running while the new local platform uses another port:
 
