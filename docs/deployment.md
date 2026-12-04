@@ -57,10 +57,11 @@ Compose builds separate backend, frontend and test images from `docker/backend.D
 
 ### PostgreSQL in Docker on a single VPS
 
-The base Compose file connects to the PostgreSQL URL in `CODZO_DATABASE_URL_DOCKER`. For a self-contained VPS deployment, layer in `docker-compose.vps.yml`; it starts PostgreSQL 17 on a private network shared only with the API and worker, and stores its data in `platform-db` without publishing port 5432. Set the URL to `postgresql+psycopg://walkwel:<URL-safe CODZO_DB_PASSWORD>@database:5432/walkwel`, then start the stack with:
+The base Compose file connects to the PostgreSQL URL in `CODZO_DATABASE_URL_DOCKER`. For PostgreSQL on the same VPS, set the URL to `postgresql+psycopg://walkwel:<URL-safe CODZO_DB_PASSWORD>@database:5432/walkwel` and enable the `vps` profile. It starts PostgreSQL 17 on a private network shared with the API and worker, and stores data in `platform-db` without publishing port 5432. Start the database and wait for its health check, then start the app:
 
 ```sh
-docker compose --env-file .env -f docker-compose.yml -f docker-compose.vps.yml up --build -d
+docker compose --env-file .env --profile vps up -d --wait database
+docker compose --env-file .env --profile vps up --build -d
 ```
 
 Keep the frontend bound to loopback and point the host HTTPS reverse proxy at `127.0.0.1:8077`. Set `CODZO_PUBLIC_ORIGIN` to the public HTTPS origin and `CODZO_COOKIE_SECURE=true`.

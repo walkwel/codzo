@@ -29,6 +29,24 @@ x-platform-environment: &platform-environment
   CODZO_MEDIA_COMPACTION_MAX_CPU: ${CODZO_MEDIA_COMPACTION_MAX_CPU:-75}
 
 services:
+  # Enable with --profile vps for a single-host PostgreSQL deployment.
+  database:
+    profiles: [vps]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: walkwel
+      POSTGRES_USER: walkwel
+      POSTGRES_PASSWORD: ${CODZO_DB_PASSWORD:?Set CODZO_DB_PASSWORD in .env}
+    volumes:
+      - platform-db:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U walkwel -d walkwel']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [database]
+    restart: unless-stopped
+
   # Privileged executor: keep private; use a dedicated judge host in production.
   sandbox:
     build:
@@ -73,7 +91,7 @@ services:
       timeout: 5s
       start_period: 20s
       retries: 6
-    networks: [web, judge]
+    networks: [web, database, judge]
     restart: unless-stopped
 
   frontend:
@@ -108,7 +126,7 @@ services:
       CODZO_WORKER_CONCURRENCY: ${CODZO_WORKER_CONCURRENCY:-2}
     volumes:
       - ./problems:/app/problems:ro
-    networks: [judge, grading]
+    networks: [database, judge, grading]
     restart: unless-stopped
     stop_grace_period: 60s
 
@@ -128,6 +146,8 @@ volumes:
 
 networks:
   web:
+  database:
+    internal: true
   judge:
     internal: true
   # Only trusted platform workers need outbound HTTPS for written grading.

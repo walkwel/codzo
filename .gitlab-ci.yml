@@ -5,7 +5,7 @@ stages:
 
 variables:
   WORK_DIR: /var/www/gitlab/walkwel/walkwel-codzo/
-  REPO_NAME: walkwel-codzo
+  GITHUB_REPOSITORY: walkwel/codzo
 
 build:
   stage: build
@@ -18,7 +18,9 @@ build:
         echo "ERROR: GITLAB_TOKEN is unset or empty"
         exit 1
       fi
+      set +x
       curl --request POST --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "http://gitlab.local/api/v4/projects/293/remote_mirrors/26/sync"
+      set -x
 
       echo "Connecting to remote server to pull, build, and deploy..."
       ssh -o StrictHostKeyChecking=no "$SSH_USER@$SSH_HOST" bash << SSHEOF
@@ -29,16 +31,22 @@ build:
         mkdir -p "$WORK_DIR"
         cd "$WORK_DIR"
         git init
-        git remote add origin "https://oauth2:${GITHUB_PAT}@github.com/walkwel-php/${REPO_NAME}.git"
+        set +x
+        git remote add origin "https://oauth2:${GITHUB_PAT}@github.com/${GITHUB_REPOSITORY}.git"
         git fetch origin
         git checkout -b main origin/main || git checkout main
+        git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+        set -x
       else
         echo "Repository exists. Pulling latest code from main branch..."
         cd "$WORK_DIR"
-        git remote set-url origin "https://oauth2:${GITHUB_PAT}@github.com/walkwel-php/${REPO_NAME}.git"
+        set +x
+        git remote set-url origin "https://oauth2:${GITHUB_PAT}@github.com/${GITHUB_REPOSITORY}.git"
         git fetch origin
         git checkout main
         git pull origin main
+        git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+        set -x
       fi
 
       cd "$WORK_DIR"
@@ -62,12 +70,13 @@ deploy:
 
       cd "$WORK_DIR"
       echo "Starting the updated application services..."
-      docker compose --env-file ./.env up -d frontend api worker sandbox
+      docker compose --env-file ./.env --profile vps up -d --wait database
+      docker compose --env-file ./.env --profile vps up -d frontend api worker sandbox
 
       echo "Waiting for the API container to be ready..."
       for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-        if docker compose exec -T api python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=3)" >/dev/null 2>&1 \
-          && docker compose exec -T frontend wget -q -O /dev/null http://127.0.0.1/; then
+        if docker compose --env-file ./.env --profile vps exec -T api python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=3)" >/dev/null 2>&1 \
+          && docker compose --env-file ./.env --profile vps exec -T frontend wget -q -O /dev/null http://127.0.0.1/; then
           echo "Frontend and API are ready"
           exit 0
         fi
@@ -75,7 +84,7 @@ deploy:
       done
 
       echo "ERROR: API did not become ready"
-      docker compose logs --tail 100 frontend api worker
+      docker compose --env-file ./.env --profile vps logs --tail 100 frontend api worker
       exit 1
       SSHEOF
   environment:
