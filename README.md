@@ -16,13 +16,13 @@ Administrators author and schedule assessments, configure sets and marks, previe
 
 ## Quick start
 
-For a fresh Docker deployment, copy `.env.example` to `.env`, set unique database, administrator and sandbox secrets, then run:
+For a Docker deployment, ensure the PostgreSQL container is attached to the external `common-backend` Docker network. Copy `.env.example` to `.env`, set `CODZO_DATABASE_URL_DOCKER` and unique administrator and sandbox secrets, then run:
 
 ```powershell
 docker compose up --build -d
 ```
 
-Open <http://localhost:8077/admin> to sign in as an administrator (candidates sign in at <http://localhost:8077>). The initial administrator password comes from your environment; there is no shared default password. The database and sandbox are private services. Configure HTTPS and secure cookies before inviting external candidates. See the deployment guide before replacing an existing Compose installation.
+Open <http://localhost:8077/admin> to sign in as an administrator (candidates sign in at <http://localhost:8077>). The initial administrator password comes from your environment; there is no shared default password. PostgreSQL is reached over the private Docker network; the sandbox is also private. Configure HTTPS and secure cookies before inviting external candidates. See the deployment guide before replacing an existing Compose installation.
 
 For this existing Windows checkout, the compiler sandbox can continue running while the new local platform uses another port:
 
