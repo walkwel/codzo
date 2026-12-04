@@ -1,0 +1,36 @@
+name: codzo
+
+# Add this file on a single VPS when PostgreSQL runs in Docker on the same host.
+# The database stays on a private network and has no published host port.
+services:
+  database:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: walkwel
+      POSTGRES_USER: walkwel
+      POSTGRES_PASSWORD: ${CODZO_DB_PASSWORD:?Set CODZO_DB_PASSWORD in .env}
+    volumes:
+      - platform-db:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U walkwel -d walkwel']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [database]
+    restart: unless-stopped
+
+  api:
+    depends_on:
+      database:
+        condition: service_healthy
+    networks: [database]
+
+  worker:
+    networks: [database]
+
+volumes:
+  platform-db:
+
+networks:
+  database:
+    internal: true
