@@ -82,6 +82,8 @@ services:
       <<: *platform-environment
       CODZO_WORKER_ENABLED: 'false'
       CODZO_MEDIA_DIR: /app/data/media
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./problems:/app/problems:ro
       # Proctoring snapshots (admin-only); keep on a persistent, backed-up volume.
@@ -125,6 +127,8 @@ services:
       <<: *platform-environment
       CODZO_WORKER_ENABLED: 'false'
       CODZO_WORKER_CONCURRENCY: ${CODZO_WORKER_CONCURRENCY:-2}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./problems:/app/problems:ro
     networks: [database, judge, grading]
