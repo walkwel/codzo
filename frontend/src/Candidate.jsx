@@ -54,6 +54,7 @@ import { api, insideSafeExamBrowser, millis } from "./api";
 import { Alert, Badge, Brand, Button, Loading, MiniAvatar, Modal, Progress } from "./ui";
 import { CAPTURE_HTTPS_MESSAGE, detectEnvironment, hasCameraDevice, secure, secureContext, useSecure, watermarkStyle } from "./secure";
 import { CameraDock, useCameraDocked } from "./camera";
+import { ViolationCounter } from "./violations";
 
 const CodingRound = lazy(() => import("./CodingRound"));
 
@@ -1124,6 +1125,7 @@ function AptitudeRound({ attempt, setAttempt, refresh, now, watermark }) {
         </div>
         <div className="candidate-header-right">
           <CameraDock required={["required", "optional"].includes(attempt.proctoring?.camera)} variant="chip" />
+          <ViolationCounter policy={attempt.proctoring} />
           <span className={`connection ${online ? "" : "offline"}`}>
             {online ? <Wifi size={15} /> : <WifiOff size={15} />}
             <span>{online ? "Saved live" : "Offline · saving locally"}</span>
@@ -1450,6 +1452,7 @@ function RoundTransition({ attempt, setAttempt, refresh, now }) {
           Your {done.map((r) => r.title.toLowerCase()).join(" and ")} answers are locked in. Take a breath — the next round is
           about to begin.
         </p>
+        <ViolationCounter policy={attempt.proctoring} />
         <div className="next-round">
           <span className="next-icon">{next?.key === "coding" ? <Code2 size={26} /> : <Brain size={26} />}</span>
           <div>

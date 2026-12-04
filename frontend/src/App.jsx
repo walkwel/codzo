@@ -248,6 +248,7 @@ function Entry({ onLogin, connectionError }) {
                   <Field
                     label="Assessment code"
                     hint="Your placement coordinator will share this code."
+                    required
                   >
                     <input
                       name="join_code"
@@ -261,7 +262,7 @@ function Entry({ onLogin, connectionError }) {
                     />
                   </Field>
                   <div className="form-grid">
-                    <Field label="Full name">
+                    <Field label="Full name" required>
                       <input
                         name="name"
                         required
@@ -272,7 +273,7 @@ function Entry({ onLogin, connectionError }) {
                         autoComplete="name"
                       />
                     </Field>
-                    <Field label="Roll / admission number">
+                    <Field label="Roll / admission number" required>
                       <input
                         name="roll_number"
                         required
@@ -284,7 +285,7 @@ function Entry({ onLogin, connectionError }) {
                       />
                     </Field>
                   </div>
-                  <Field label="Course / program">
+                  <Field label="Course / program" required>
                     <input
                       name="course"
                       required

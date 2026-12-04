@@ -54,9 +54,9 @@ export function Badge({ children, tone }) {
     </span>
   );
 }
-export function Field({ label, children, hint }) {
+export function Field({ label, children, hint, required }) {
   return (
-    <label className="field">
+    <label className={required ? "field field-required" : "field"}>
       <span>{label}</span>
       {children}
       {hint && <small>{hint}</small>}

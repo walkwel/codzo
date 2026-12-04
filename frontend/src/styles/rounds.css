@@ -828,6 +828,61 @@
   font: 700 14px var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+/* Live count of secure-window violations: in both round headers and between rounds.
+   Calm at zero, amber once the candidate has used some, rose at the limit. */
+.violation-chip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 9px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  color: var(--royal-600);
+}
+.violation-chip > svg {
+  flex-shrink: 0;
+}
+.violation-chip small {
+  display: block;
+  color: var(--ink-400);
+  font-family: var(--font-heading);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.violation-chip b {
+  display: block;
+  color: var(--ink-800);
+  font: 700 14px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.violation-chip.warn {
+  border-color: var(--amber-200);
+  background: var(--amber-50);
+  color: var(--amber-600);
+}
+.violation-chip.warn small,
+.violation-chip.warn b {
+  color: var(--amber-700);
+}
+.violation-chip.final {
+  border-color: var(--rose-200);
+  background: var(--rose-50);
+  color: var(--rose-600);
+}
+.violation-chip.final small {
+  color: var(--rose-600);
+}
+.violation-chip.final b {
+  color: var(--rose-700);
+}
 .aptitude-body {
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr);
@@ -1741,6 +1796,18 @@
   }
 }
 @media (max-width: 1100px) {
+  /* In the header the chip shrinks to its icon and count; the label stays for assistive technology. */
+  .candidate-header-right .violation-chip {
+    gap: 7px;
+    padding: 8px 10px;
+  }
+  .candidate-header-right .violation-chip small {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
   .ready-grid {
     grid-template-columns: 1fr;
   }
@@ -1831,7 +1898,26 @@
     display: grid;
   }
 }
+@media (max-width: 400px) {
+  /* The narrowest phones: with the violation count beside it, the timer keeps its time but drops its clock icon. */
+  .candidate-header-right:has(.violation-chip) .timer > svg {
+    display: none;
+  }
+}
 @media (max-width: 480px) {
+  /* Phones: the chip is just the count, so it shares one row with the camera chip, the timer
+     and the submit button. Its colour still shows the state and its label stays for screen readers. */
+  .candidate-header-right .violation-chip {
+    gap: 0;
+    padding: 6px 7px;
+  }
+  .candidate-header-right .violation-chip > svg {
+    display: none;
+  }
+  .candidate-header-right .violation-chip b {
+    font-size: 12px;
+    word-spacing: -0.4em;
+  }
   .header-submit .btn-label,
   .nav-previous .btn-label {
     display: none;

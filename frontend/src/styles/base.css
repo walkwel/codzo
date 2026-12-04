@@ -484,6 +484,15 @@ input[type="number"] {
   font-size: 12px;
   line-height: 1.6;
 }
+/* Red asterisk after the label of a required field. It is drawn by CSS so the label text (and
+   every selector that matches it) stays as written; the empty alt text keeps screen readers quiet. */
+.field-required > span::after {
+  content: "*";
+  content: "*" / "";
+  margin-left: 3px;
+  color: var(--rose-600);
+  font-weight: 800;
+}
 .form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

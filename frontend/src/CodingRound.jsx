@@ -52,6 +52,7 @@ import {
 } from "lucide-react";
 import { api, langNames, millis, time } from "./api";
 import { CameraDock } from "./camera";
+import { ViolationCounter } from "./violations";
 import { useSecure } from "./secure";
 import { GuidedTour } from "./tour";
 import {
@@ -440,6 +441,7 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
         </div>
         <div className="candidate-header-right">
           <CameraDock required={cameraOn} variant="chip" />
+          <ViolationCounter policy={attempt.proctoring} />
           <span className={`connection ${online ? "" : "offline"}`}>
             {online ? <Wifi size={15} /> : <WifiOff size={15} />}
             <span>{online ? "Connected" : "Offline"}</span>

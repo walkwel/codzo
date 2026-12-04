@@ -82,6 +82,15 @@ A web page cannot lock the operating system. The platform therefore combines fou
 | Enforce (server) | A lock-breaking event opens a **grace window** (default 15 s). If the window is not restored before it closes, the server auto-submits the attempt. Each break counts as a violation; exceeding the limit (default 3) auto-submits immediately. A missing heartbeat for the reconnect allowance (default 3 minutes) auto-submits as a lost connection. Enforcement runs on every candidate request and in a background sweeper, so a modified browser cannot avoid it by not reporting. |
 | Evidence | Webcam and screen snapshots, identity photo at start, a full event timeline, watermarks with the candidate's roll number. |
 
+**Candidates see their own count.** While the secure window is on, a **Violations** chip in
+both round headers and on the break between rounds shows the violations used so far against
+the limit (for example `2 / 3`). It is neutral at zero, amber once the candidate has used some,
+and rose at the limit, when the next break submits the test; its tooltip spells that out. The
+count is the server's own, updated by every heartbeat and every signal it answers, and it keeps
+running across rounds. An administrator's "reset violations" on a reopened attempt reaches the
+candidate's screen with the next heartbeat. With no limit set the chip shows the plain count;
+with the secure window off there is no chip.
+
 **Limits stated plainly:** browser JavaScript cannot stop a phone, a second person, an
 overlay app that hides itself from screen capture, a virtual machine, or a determined user
 editing the page with tools opened before the test. Snapshots and the event timeline
