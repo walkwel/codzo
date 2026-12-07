@@ -36,13 +36,13 @@ For frontend hot reload, run `npm.cmd run dev` from `frontend` and use the Vite 
 
 Docker Desktop on Windows or Docker Engine on a Linux host must be running. The sandbox needs privileged execution to create its namespaces and cgroups.
 
-1. Copy `.env.example` to `.env`.
-2. Generate three independent secrets using `python -c "import secrets; print(secrets.token_urlsafe(32))"` and set `CODZO_DB_PASSWORD`, `CODZO_ADMIN_PASSWORD` and `CODZO_SANDBOX_TOKEN`. The database password must be URL-safe because the Compose database URL embeds it. The administrator account is created on first initialization; later changing the bootstrap environment is not a password reset.
+1. Ensure the existing `common-postgres` container is running and its database and login are provisioned.
+2. Copy `.env.example` to `.env`, set `CODZO_DATABASE_URL_DOCKER` to the PostgreSQL URL using host `common-postgres`, and generate unique values for `CODZO_ADMIN_PASSWORD` and `CODZO_SANDBOX_TOKEN`. URL-encode credentials if they contain reserved URL characters. The administrator account is created on first initialization; later changing the bootstrap environment is not a password reset.
 3. Set `CODZO_PUBLIC_ORIGIN` to the exact browser origin, including scheme and port. The sample uses `http://localhost:8077`; use that address consistently. `CODZO_API_PORT` is the published frontend port (the variable name is retained for compatibility); changing it also requires updating the origin.
 4. Start and inspect services:
 
-```powershell
-docker compose up --build -d
+```sh
+sh scripts/deploy-compose.sh
 docker compose ps
 docker compose logs --tail 100 api worker
 ```
@@ -53,14 +53,14 @@ To run the non-sandbox tests without installing Python on the host, use the test
 docker compose --profile test run --build --rm test
 ```
 
-Compose builds separate backend, frontend and test images from `docker/backend.Dockerfile`, `docker/frontend.Dockerfile` and `docker/test.Dockerfile`. The frontend container serves the built application with Nginx and proxies API, documentation and playground requests to the private API container. PostgreSQL is included in the default Compose stack, and the API waits for its health check before starting. The worker and frontend wait for the API health check. Proctoring snapshots (administrator-only JPEGs) persist in `platform-media` mounted at `/app/data/media`. The sandbox and API have no host ports; the frontend binds host loopback only. Put an HTTPS reverse proxy on that host for external access. Monaco and other frontend assets are served from the frontend image, without a public editor CDN.
+Compose builds separate backend, frontend and test images from `docker/backend.Dockerfile`, `docker/frontend.Dockerfile` and `docker/test.Dockerfile`. All services join `codzo-net`; the API and worker also connect to the separately managed PostgreSQL container over `common-backend`. The sandbox additionally joins the internal `judge` network, and the worker joins `grading` for outbound HTTPS. The worker and frontend wait for the API health check. Proctoring snapshots (administrator-only JPEGs) persist in `platform-media` mounted at `/app/data/media`. The API has no host port; the frontend binds host loopback only. Put an HTTPS reverse proxy on that host for external access. Monaco and other frontend assets are served from the frontend image, without a public editor CDN. Because the privileged sandbox shares `codzo-net`, treat containers on that network as trusted and never publish sandbox port 5050.
 
 ### PostgreSQL in Docker
 
-The default Compose stack starts PostgreSQL 17 on a private network shared with the API and worker, and stores data in `platform-db` without publishing port 5432. Set `CODZO_DB_PASSWORD` in `.env`; `CODZO_DATABASE_URL_DOCKER` should use the `database` hostname and the `walkwel` database and user. The example `.env` already has this URL. Start the entire stack with:
+The PostgreSQL service is managed separately from this Compose project. `scripts/deploy-compose.sh` creates the user-defined `common-backend` network if needed, connects the existing `common-postgres` container to it, and starts Compose; the API and worker are attached to the same network by `docker-compose.yml`. Docker resolves `common-postgres` to that container. Set `CODZO_DATABASE_URL_DOCKER` in `.env` to the correct account and database, for example `postgresql+psycopg://postgres:<password>@common-postgres:5432/codzo`. Do not use `127.0.0.1`: inside the API container that points back to the API itself.
 
 ```sh
-docker compose up --build -d
+sh scripts/deploy-compose.sh
 ```
 
 Keep the frontend bound to loopback and point the host HTTPS reverse proxy at `127.0.0.1:8077`. Set `CODZO_PUBLIC_ORIGIN` to the public HTTPS origin and `CODZO_COOKIE_SECURE=true`.
@@ -127,17 +127,17 @@ Do a campus rehearsal using the real problem bank and language mix before a hiri
 
 ## Backups and restoration
 
-Back up PostgreSQL, the problem bank and the `platform-media` snapshot volume together before and after each assessment. Reports contain personal information (including each candidate's phone number and email address) and candidate source code; restrict backup access and establish your retention policy. When the retention period ends, an administrator can delete an assessment from **Assessments** (the trash icon on its card). This permanently removes the assessment with its candidates, answers, submissions, scores, session events and stored snapshots, and writes an `assessment.delete` entry to the audit log (the title and counts only). It is refused while a candidate is still taking the assessment: close it first, which ends their attempts. Export the CSV report beforehand if the results must be kept.
+Back up the separately managed PostgreSQL database, the problem bank and the `platform-media` snapshot volume together before and after each assessment. Reports contain personal information (including each candidate's phone number and email address) and candidate source code; restrict backup access and establish your retention policy. When the retention period ends, an administrator can delete an assessment from **Assessments** (the trash icon on its card). This permanently removes the assessment with its candidates, answers, submissions, scores, session events and stored snapshots, and writes an `assessment.delete` entry to the audit log (the title and counts only). It is refused while a candidate is still taking the assessment: close it first, which ends their attempts. Export the CSV report beforehand if the results must be kept.
 
-Example shell-independent backup: write the binary archive inside the container, then copy it out. This avoids PowerShell redirection corrupting a custom-format archive.
+Example for a PostgreSQL container named `common-postgres` and database/user `codzo`/`postgres`: write the binary archive inside the container, then copy it out. Adapt names to your database configuration.
 
 ```powershell
 New-Item -ItemType Directory -Path backups -Force
-docker compose exec -T database pg_dump -U walkwel -d walkwel -Fc -f /tmp/walkwel.dump
-docker compose cp database:/tmp/walkwel.dump backups/walkwel.dump
+docker exec common-postgres pg_dump -U postgres -d codzo -Fc -f /tmp/codzo.dump
+docker cp common-postgres:/tmp/codzo.dump backups/codzo.dump
 ```
 
-Rehearse restoration into a **separate empty database** while workers are stopped; verify attempt counts, reports and a resumed candidate before using the restored service. Do not run destructive restore flags against a live assessment database. Preserve the `problems` directory and application release with the dump. A named Docker volume is persistence, not a backup. Avoid `docker compose down -v` because it deletes the assessment database volume.
+Rehearse restoration into a **separate empty database** while workers are stopped; verify attempt counts, reports and a resumed candidate before using the restored service. Do not run destructive restore flags against a live assessment database. Preserve the `problems` directory and application release with the dump. The PostgreSQL container and its volume are managed by its owning deployment; back them up there as well.
 
 ## Verification and capacity measurements
 
