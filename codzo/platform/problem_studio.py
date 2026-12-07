@@ -31,7 +31,7 @@ from ..platform_import import (MAX_CASE_BYTES, MAX_EXAMPLES, MAX_HIDDEN_TESTS, M
                                _case, _duplicate_keys, _encoded, _json_value, _metadata, _object, _validate_pack, problem_from_pack)
 from ..problems import Problem, ProblemError, build_problem
 from ..sandbox import SandboxError
-from .database import Assessment, ImportedProblem, ProblemEdit, now
+from .database import Assessment, ImportedProblem, ProblemEdit, ProblemState, now
 from .security import require_admin, throttle
 
 router = APIRouter(prefix="/api/platform")
@@ -122,7 +122,8 @@ def current_state(app, db, problem_id: str) -> dict[str, Any]:
     """The problem as it is now (edited or original) and its hidden tests in stored form."""
     installed = _installed(app, problem_id)
     imported = None if installed else db.get(ImportedProblem, problem_id)
-    if installed is None and imported is None:
+    deleted = db.get(ProblemState, problem_id)
+    if installed is None and imported is None or deleted is not None and deleted.deleted_at is not None:
         raise HTTPException(404, f"Problem {problem_id!r} was not found")
     edit = db.get(ProblemEdit, problem_id)
     if edit:

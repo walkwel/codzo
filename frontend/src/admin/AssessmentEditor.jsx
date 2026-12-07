@@ -603,6 +603,22 @@ function ProblemPicker({ bank, loading, error, reload, selected, onChange, writt
               </div>
             );
           })}
+        {/* Problems this draft still holds that are no longer in the library (archived or
+            deleted): shown so they can be removed; publishing asks for that. */}
+        {selected
+          .filter((entry) => !bank.some((p) => p.id === entry.problem_id))
+          .map((entry) => (
+            <div className="pick-problem picked unavailable-problem" key={entry.problem_id}>
+              <label>
+                <input type="checkbox" checked onChange={() => onChange((list) => list.filter((x) => x.problem_id !== entry.problem_id))} />
+                <span>
+                  <b>{entry.problem_id}</b>
+                  <small>Archived or removed from the coding test library. Untick to remove it, or restore it in the library.</small>
+                </span>
+              </label>
+              <Badge>Archived</Badge>
+            </div>
+          ))}
       </div>
     </>
   );

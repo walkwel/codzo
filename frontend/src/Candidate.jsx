@@ -444,7 +444,13 @@ function ReadyPage({ attempt, setAttempt, refresh, logout, now, rearm = false })
         <section className="ready-hero">
           <span className="pill">
             <Sparkles size={14} />
-            {rearm ? "Return to your secure window" : resume ? "Approved to continue" : attempt.assessment.title}
+            {rearm
+              ? "Return to your secure window"
+              : resume
+                ? resume.reason === "assessment_reopened"
+                  ? "Assessment reopened"
+                  : "Approved to continue"
+                : attempt.assessment.title}
           </span>
           <h1>
             {rearm ? (
@@ -465,6 +471,11 @@ function ReadyPage({ attempt, setAttempt, refresh, logout, now, rearm = false })
             <p>
               Your assessment is still running on the server clock. Restore the secure window to continue
               {graceLeft !== null && graceLeft > 0 ? ` within ${Math.ceil(graceLeft)} seconds to avoid automatic submission` : ""}.
+            </p>
+          ) : resume && resume.reason === "assessment_reopened" ? (
+            <p>
+              The placement team reopened this assessment. You will continue {flow.rounds[resume.round_index]?.title} with{" "}
+              <b>{leftLabel(resume.round_remaining)}</b> remaining, the time you had left when it was closed. Your saved answers are kept.
             </p>
           ) : resume ? (
             <p>

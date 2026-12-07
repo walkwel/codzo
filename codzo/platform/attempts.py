@@ -299,18 +299,7 @@ def finalize(db, candidate: Candidate, assessment: Assessment, reason: str, conf
         activate_written(db, candidate, assessment, configured)
         return False
     if candidate.attempt_state:
-        s = resolve(candidate.attempt_state, candidate.deadline, timestamp)
-        for r in s["rounds"]:
-            if r["started_at"] is not None and r["ended_at"] is None:
-                # "ended" marks the round that was in progress, so a reopen resumes it.
-                r.update(ended_at=min(timestamp, r["deadline"]), end_reason="ended", ended_by=reason)
-            elif r["started_at"] is None and r["ended_at"] is None:
-                r.update(ended_at=timestamp, end_reason="not_started")
-        lock = s.get("lock") or {}
-        lock["open"] = None
-        s.update(phase="done", lock=lock)
-        s.pop("opens_at", None)
-        candidate.attempt_state = s
+        candidate.attempt_state = _ended_state(resolve(candidate.attempt_state, candidate.deadline, timestamp), timestamp, reason)
     if reason == "submitted":
         reason = "submitted" if timestamp < candidate.deadline and assessment.status == "published" else \
             "expired" if timestamp >= candidate.deadline else "closed"
@@ -320,6 +309,21 @@ def finalize(db, candidate: Candidate, assessment: Assessment, reason: str, conf
         record_event(db, candidate.id, reason, detail or reason.replace("_", " "), severity="high")
     activate_written(db, candidate, assessment, configured)
     return True
+
+
+def _ended_state(s: dict, timestamp: float, reason: str) -> dict:
+    """A resolved state with its open rounds ended at ``timestamp`` (as when an attempt finishes)."""
+    for r in s["rounds"]:
+        if r["started_at"] is not None and r["ended_at"] is None:
+            # "ended" marks the round that was in progress, so a reopen resumes it.
+            r.update(ended_at=min(timestamp, r["deadline"]), end_reason="ended", ended_by=reason)
+        elif r["started_at"] is None and r["ended_at"] is None:
+            r.update(ended_at=timestamp, end_reason="not_started")
+    lock = s.get("lock") or {}
+    lock["open"] = None
+    s.update(phase="done", lock=lock)
+    s.pop("opens_at", None)
+    return s
 
 
 class TransitionError(ValueError):
@@ -447,6 +451,47 @@ def reopen(candidate: Candidate, assessment: Assessment, extra_seconds: int, tim
     candidate.deadline = placeholder_deadline(assessment, timestamp)
     candidate.finalized_at, candidate.finish_reason, candidate.written_locked_at = None, None, None
     return s["resume"]
+
+
+def resume_after_close(candidate: Candidate, assessment: Assessment, closed_at: float, timestamp: float | None = None) -> bool:
+    """When a closed assessment is published again, let an attempt that was running when it
+    closed continue with the time it had left at that moment.
+
+    Like an approved resume, a multi-round attempt returns to the ready page and its timers
+    restart when the candidate presses Start. Attempts that had finished before the close
+    (submitted, expired, ended by the secure window) and ones that never started are left
+    as they are. Returns True when the attempt was resumed.
+    """
+    timestamp = timestamp or now()
+    saved = (copy.deepcopy(candidate.attempt_state), candidate.deadline, candidate.finalized_at,
+             candidate.finish_reason, candidate.written_locked_at)
+    if candidate.finalized_at is not None:
+        # The close ended it (finishing written answers, or the candidate's own Finish while closed).
+        if candidate.finish_reason != "closed" or candidate.finalized_at < closed_at - 1:
+            return False
+    else:
+        state = candidate.attempt_state
+        if state and state.get("phase") == "ready":
+            return False  # not started: the ready page simply works again
+        if closed_at >= candidate.deadline:
+            return False  # its time had already run out when the assessment closed
+        if state:
+            resolved = resolve(state, candidate.deadline, closed_at)
+            if resolved["phase"] == "done":
+                return False
+            candidate.attempt_state = _ended_state(resolved, closed_at, "closed")
+        candidate.finalized_at, candidate.finish_reason = closed_at, "closed"
+    try:
+        resume = reopen(candidate, assessment, 0, timestamp)
+    except TransitionError:
+        # Under 30 seconds were left: leave the attempt exactly as it was.
+        (candidate.attempt_state, candidate.deadline, candidate.finalized_at,
+         candidate.finish_reason, candidate.written_locked_at) = saved
+        return False
+    if candidate.attempt_state:
+        # The candidate asked for nothing: the ready page says the assessment was reopened.
+        candidate.attempt_state = {**candidate.attempt_state, "resume": {**resume, "reason": "assessment_reopened"}}
+    return True
 
 
 def extend(candidate: Candidate, assessment: Assessment, seconds: int, timestamp: float | None = None):

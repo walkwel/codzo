@@ -2,6 +2,8 @@ import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 
 import {
   Activity,
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   ArrowDownToLine,
   ArrowRight,
   ArrowUpRight,
@@ -33,6 +35,7 @@ import {
   Plus,
   Radar,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings2,
   ShieldCheck,
@@ -479,7 +482,20 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
     [busy, setBusy] = useState(false),
     [copied, setCopied] = useState(""),
     // Deleting an assessment that has candidates also deletes their results: it has to be ticked.
-    [understood, setUnderstood] = useState(false);
+    [understood, setUnderstood] = useState(false),
+    // Reopening: the closing time field (datetime-local), and what happened afterwards.
+    [reopenEnds, setReopenEnds] = useState(""),
+    [notice, setNotice] = useState("");
+  const askToReopen = (a) => {
+    setActionError("");
+    setNotice("");
+    // A closing time still ahead is kept (and shown); one that has passed must be replaced.
+    const current = a.ends_at && a.ends_at * 1000 > Date.now() ? localInput(a.ends_at) : "";
+    setReopenEnds(current);
+    setConfirm({ a, action: "reopen", endsInitial: current });
+  };
+  const reopening = confirm?.action === "reopen";
+  const closingTimePassed = reopening && Boolean(confirm.a.ends_at) && confirm.a.ends_at * 1000 <= Date.now();
   const askToDelete = (a) => {
     setActionError("");
     setUnderstood(false);
@@ -489,12 +505,24 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
   const action = async () => {
     setBusy(true);
     try {
-      await api(
+      const result = await api(
         deleting
           ? `/admin/assessments/${confirm.a.id}`
           : `/admin/assessments/${confirm.a.id}/${confirm.action}`,
-        { method: deleting ? "DELETE" : "POST" },
+        {
+          method: deleting ? "DELETE" : "POST",
+          // Reopen sends a closing time only when it was changed (or had to be).
+          body: reopening ? { ends_at: reopenEnds && reopenEnds !== confirm.endsInitial ? new Date(reopenEnds).toISOString() : null } : undefined,
+        },
       );
+      if (reopening) {
+        setNotice(
+          `“${confirm.a.title}” is open again with access code ${confirm.a.join_code}.` +
+            (result.resumed
+              ? ` ${plural(result.resumed, "candidate")} who ${result.resumed === 1 ? "was" : "were"} in the middle of the test can continue with the time left when it was closed.`
+              : ""),
+        );
+      }
       setConfirm(null);
       await reload();
     } catch (e) {
@@ -649,15 +677,22 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
                       </Button>
                     </>
                   ) : a.status !== "archived" ? (
-                    <Button
-                      variant="ghost"
-                      onClick={() => {
-                        setActionError("");
-                        setConfirm({ a, action: "archive" });
-                      }}
-                    >
-                      Archive
-                    </Button>
+                    <>
+                      {a.status === "closed" && (
+                        <Button variant="secondary" icon={RotateCcw} onClick={() => askToReopen(a)}>
+                          Reopen
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        onClick={() => {
+                          setActionError("");
+                          setConfirm({ a, action: "archive" });
+                        }}
+                      >
+                        Archive
+                      </Button>
+                    </>
                   ) : null}
                   <button
                     className="icon-btn delete-assessment"
@@ -698,6 +733,7 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
         </section>
       )}
       {!confirm && <Alert>{actionError}</Alert>}
+      {!confirm && <Alert success>{notice}</Alert>}
       {confirm && (
         <Modal
           title={`${confirm.action[0].toUpperCase() + confirm.action.slice(1)} assessment`}
@@ -713,8 +749,33 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
                 ? "Publishing freezes the problems, scoring, and sets. Candidates can join using the access code."
                 : confirm.action === "close"
                   ? "This will stop candidates from making further changes. Submissions already in the queue will still be evaluated."
-                  : "This moves the closed assessment out of your active workspace. Reports and submitted code are retained."}
+                  : reopening
+                    ? "Candidates can join and start again with the same access code. Anyone who was in the middle of the test when it was closed continues with the time they had left at that moment, after pressing Start again. Finished attempts stay finished; you can still reopen a single candidate from their report."
+                    : "This moves the closed assessment out of your active workspace. Reports and submitted code are retained."}
           </p>
+          {reopening && (
+            <div className="reopen-closing-time">
+            <Field
+              label={closingTimePassed ? "New closing time" : "Closing time"}
+              required={closingTimePassed}
+              hint={
+                closingTimePassed
+                  ? `The closing time (${date(confirm.a.ends_at)}, ${time(confirm.a.ends_at)}) has passed. Choose a new one to reopen.`
+                  : confirm.a.ends_at
+                    ? "Change it if candidates need more time."
+                    : "Optional. Leave empty to keep it open until you close it."
+              }
+            >
+              <input
+                type="datetime-local"
+                aria-label={closingTimePassed ? "New closing time" : "Closing time"}
+                value={reopenEnds}
+                required={closingTimePassed}
+                onChange={(e) => setReopenEnds(e.target.value)}
+              />
+            </Field>
+            </div>
+          )}
           {confirm.action === "publish" && confirm.a.allow_written && (
             <div className="info-note">
               <FileText size={18} />
@@ -759,12 +820,14 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
                 Delete permanently
               </Button>
             ) : (
-              <Button busy={busy} onClick={action}>
+              <Button busy={busy} disabled={closingTimePassed && !reopenEnds} onClick={action}>
                 {confirm.action === "publish"
                   ? "Publish assessment"
                   : confirm.action === "close"
                     ? "Close assessment"
-                    : "Archive assessment"}
+                    : reopening
+                      ? "Reopen assessment"
+                      : "Archive assessment"}
               </Button>
             )}
           </div>
@@ -775,11 +838,17 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
 }
 
 function Problems() {
-  const { data, error, loading, reload } = useData("/admin/problems");
   const [search, setSearch] = useState(""),
     [difficulty, setDifficulty] = useState("all"),
+    [archived, setArchived] = useState(false),
     [importing, setImporting] = useState(false),
-    [studio, setStudio] = useState(null);
+    [studio, setStudio] = useState(null),
+    [actionError, setActionError] = useState(""),
+    // An archived problem waiting for "Delete permanently" in the confirmation dialog.
+    [deleting, setDeleting] = useState(null),
+    [deleteBusy, setDeleteBusy] = useState(false),
+    [deleteError, setDeleteError] = useState("");
+  const { data, error, loading, reload } = useData("/admin/problems" + (archived ? "?archived=true" : ""));
   const rows = (data || []).filter(
     (p) =>
       p.title.toLowerCase().includes(search.toLowerCase()) &&
@@ -787,6 +856,32 @@ function Problems() {
   );
   // Every problem opens in the studio: the candidate's view, and editing.
   const inspect = (p) => setStudio(p.id);
+  const toggleArchive = async (p) => {
+    setActionError("");
+    try {
+      await api(`/admin/problems/${encodeURIComponent(p.id)}/${p.archived ? "restore" : "archive"}`, { method: "POST" });
+      await reload();
+    } catch (e) {
+      setActionError(e.message);
+    }
+  };
+  const askToDelete = (p) => {
+    setDeleteError("");
+    setDeleting(p);
+  };
+  const remove = async () => {
+    setDeleteBusy(true);
+    setDeleteError("");
+    try {
+      await api(`/admin/problems/${encodeURIComponent(deleting.id)}`, { method: "DELETE" });
+      setDeleting(null);
+      await reload();
+    } catch (e) {
+      setDeleteError(e.message);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
   return (
     <>
       <PageHeading
@@ -799,6 +894,7 @@ function Problems() {
         </Button>
       </PageHeading>
       {data && <Alert>{error}</Alert>}
+      <Alert>{actionError}</Alert>
       <div className="library-banner">
         <span className="library-banner-icon">
           <FileJson size={29} />
@@ -829,6 +925,9 @@ function Problems() {
               {x === "all" ? "All problems" : x}
             </button>
           ))}
+          <button className={archived ? "active" : ""} onClick={() => setArchived((x) => !x)}>
+            <Archive size={14} /> Archived
+          </button>
         </div>
         <SearchBox
           value={search}
@@ -890,14 +989,34 @@ function Problems() {
                   </span>
                 </td>
                 <td>
-                  <button
-                    className="icon-btn"
-                    aria-label={`Open ${p.title} in the problem studio`}
-                    title="View as a candidate and edit"
-                    onClick={() => inspect(p)}
-                  >
-                    <ArrowUpRight size={18} />
-                  </button>
+                  <div className="problem-actions">
+                    <button
+                      className="icon-btn"
+                      aria-label={p.archived ? `Restore ${p.title}` : `Archive ${p.title}`}
+                      title={p.archived ? "Restore" : "Archive"}
+                      onClick={() => toggleArchive(p)}
+                    >
+                      {p.archived ? <ArchiveRestore size={17} /> : <Archive size={17} />}
+                    </button>
+                    {p.archived && (
+                      <button
+                        className="icon-btn delete-problem"
+                        aria-label={`Delete ${p.title}`}
+                        title="Delete permanently"
+                        onClick={() => askToDelete(p)}
+                      >
+                        <Trash2 size={17} />
+                      </button>
+                    )}
+                    <button
+                      className="icon-btn"
+                      aria-label={`Open ${p.title} in the problem studio`}
+                      title="View as a candidate and edit"
+                      onClick={() => inspect(p)}
+                    >
+                      <ArrowUpRight size={18} />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -906,12 +1025,40 @@ function Problems() {
           <LoadEmpty
             error={error}
             reload={reload}
-            title={data?.length ? "No matching problems" : "No problems yet"}
+            title={data?.length ? "No matching problems" : archived ? "No archived problems" : "No problems yet"}
           >
-            {data?.length ? "Try another difficulty or search term." : "Import a JSON problem pack to get started."}
+            {data?.length
+              ? "Try another difficulty or search term."
+              : archived
+                ? "Problems you archive appear here, where you can restore or delete them."
+                : "Import a JSON problem pack to get started."}
           </LoadEmpty>
         )}
       </section>
+      {deleting && (
+        <Modal title="Delete problem permanently?" onClose={() => !deleteBusy && setDeleting(null)}>
+          <p className="modal-copy">
+            This removes the archived problem from the coding test library for good. Assessments that already used it keep
+            their own copy, so candidates' code, results and scores are not affected. It cannot be undone.
+          </p>
+          <div className="delete-question-preview">
+            <b>{deleting.title}</b>
+            <small className="delete-problem-meta">
+              {deleting.category} · {deleting.difficulty}
+              {deleting.source === "library" ? " · built-in" : " · imported"}
+            </small>
+          </div>
+          <Alert>{deleteError}</Alert>
+          <div className="modal-actions">
+            <Button variant="secondary" onClick={() => setDeleting(null)} disabled={deleteBusy}>
+              Cancel
+            </Button>
+            <Button className="btn-danger" icon={Trash2} busy={deleteBusy} onClick={remove}>
+              Delete permanently
+            </Button>
+          </div>
+        </Modal>
+      )}
       {importing && (
         <ImportProblem
           onClose={() => setImporting(false)}

@@ -275,6 +275,29 @@
   background: var(--rose-50);
   color: var(--rose-700);
 }
+/* Reopen dialog: the closing time field, set apart from the explanation above it. */
+.reopen-closing-time {
+  margin: 14px 0 4px;
+}
+/* Coding test library rows: archive / restore, delete (archived only), open in the studio. */
+.problem-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.icon-btn.delete-problem {
+  color: var(--rose-600);
+}
+.icon-btn.delete-problem:hover:not(:disabled) {
+  border-color: var(--rose-200);
+  background: var(--rose-50);
+  color: var(--rose-700);
+}
+.delete-problem-meta {
+  display: block;
+  margin-top: 3px;
+  color: var(--ink-500);
+}
 /* The question being deleted, shown in the confirmation dialog. */
 .delete-question-preview {
   max-height: 160px;

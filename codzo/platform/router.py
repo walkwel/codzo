@@ -9,7 +9,7 @@ import math
 import os
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
@@ -27,7 +27,7 @@ from . import attempts as lifecycle
 from .attempts import activate_written, candidate_status  # re-exported for workers and tests
 from .database import (Admin, AptitudeAnswer, AptitudeQuestion, AptitudeSnapshot, Assessment, Audit, CameraExemption, Candidate,
                        CandidateMessage, Draft, ImportedProblem, IntegrityEvent, LoginSession, Presence, ProblemEdit, ProblemSnapshot,
-                       ProctorMedia, ResponseChoice, ResumeRequest, Submission, now)
+                       ProblemState, ProctorMedia, ResponseChoice, ResumeRequest, Submission, now)
 from .security import (COOKIE, hash_password, identity, require_admin, require_candidate, require_safe_exam_browser, set_session,
                        throttle, verify_password)
 
@@ -381,6 +381,9 @@ def problem_detail(p: Problem) -> dict:
 def get_bank_problem(request, db, problem_id: str) -> Problem:
     # An administrator's edit (problem studio) takes the original's place for draft
     # and future assessments; published ones keep their frozen snapshot.
+    state = db.get(ProblemState, problem_id)
+    if state and state.deleted_at is not None:
+        raise HTTPException(404, f"Problem {problem_id!r} was not found")
     edit = db.get(ProblemEdit, problem_id)
     if edit:
         from .problem_studio import edited_problem
@@ -916,6 +919,65 @@ def assessment_update(request: Request, assessment_id: str, body: AssessmentBody
         raise HTTPException(409, "This join code is already in use") from None
 
 
+class ReopenAssessmentBody(StrictModel):
+    # A new closing time; needed when the current one has passed. Omitted: keep the current one.
+    ends_at: float | None = Field(default=None, allow_inf_nan=False)
+
+    @field_validator("ends_at", mode="before")
+    @classmethod
+    def parse_date(cls, value):
+        if isinstance(value, str) and value:
+            try:
+                return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                pass
+        return value
+
+
+# Registered before the generic transition route, which would otherwise take "/reopen".
+@router.post("/admin/assessments/{assessment_id}/reopen")
+def assessment_reopen(request: Request, assessment_id: str, body: ReopenAssessmentBody | None = None, actor=Depends(require_admin)):
+    """Publish a closed assessment again with the same access code and frozen questions.
+
+    Candidates who had not started can start, new candidates can join, and an attempt that was
+    running when the assessment closed continues with the time it had left then (it returns to
+    the ready page; see attempts.resume_after_close). Finished attempts stay finished; a single
+    candidate can still be reopened from their report."""
+    body = body or ReopenAssessmentBody()
+    with request.app.state.platform.sessions.begin() as db:
+        if request.app.state.platform.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        a = db.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+        if not a:
+            raise HTTPException(404, "Assessment was not found")
+        if a.status != "closed":
+            raise HTTPException(409, "Only a closed assessment can be reopened")
+        timestamp = now()
+        if body.ends_at is not None:
+            if body.ends_at <= timestamp:
+                raise HTTPException(422, "Choose a closing time in the future")
+            if a.starts_at and body.ends_at <= a.starts_at:
+                raise HTTPException(422, "Closing time must be after opening time")
+            a.ends_at = body.ends_at
+        elif a.ends_at and a.ends_at <= timestamp:
+            raise HTTPException(422, "The closing time of this assessment has passed. Choose a new closing time to reopen it.")
+        closed_at = db.scalar(select(func.max(Audit.created_at)).where(Audit.subject_id == a.id, Audit.action == "assessment.close")) or timestamp
+        a.status = "published"
+        a.revision += 1
+        resumed = 0
+        for c in db.scalars(select(Candidate).where(Candidate.assessment_id == a.id).order_by(Candidate.id).with_for_update()):
+            if lifecycle.resume_after_close(c, a, closed_at, timestamp):
+                resumed += 1
+                presence = db.get(Presence, c.id)
+                if presence:
+                    presence.last_seen = timestamp
+                lifecycle.record_event(db, c.id, "attempt_reopened",
+                                       "The assessment was reopened: continuing with the time left when it was closed", severity="info")
+        audit(db, actor, "assessment.reopen", a.id, f"{resumed} interrupted attempt{'s' if resumed != 1 else ''} resumed"
+                                                    + (f"; closing time {datetime.fromtimestamp(a.ends_at, timezone.utc):%Y-%m-%d %H:%M} UTC" if body.ends_at else ""))
+        return {**assessment_dict(db, a), "resumed": resumed}
+
+
 @router.post("/admin/assessments/{assessment_id}/{action}")
 def assessment_transition(request: Request, assessment_id: str, action: Literal["publish", "close", "archive"], actor=Depends(require_admin)):
     with request.app.state.platform.sessions.begin() as db:
@@ -954,6 +1016,9 @@ def assessment_transition(request: Request, assessment_id: str, action: Literal[
                 for p in test_set["problems"]:
                     if p["problem_id"] not in snapshots:
                         problem = get_bank_problem(request, db, p["problem_id"])
+                        state = db.get(ProblemState, problem.id)
+                        if state and state.archived:
+                            raise HTTPException(422, f"Restore or remove the archived problem \"{problem.title}\" before publishing")
                         if not problem.examples or not problem.hidden:
                             raise HTTPException(422, f"{problem.title} needs visible examples and hidden test cases before publication")
                         db.add(ProblemSnapshot(assessment_id=a.id, problem_id=problem.id, payload=snapshot_problem(problem)))
@@ -1021,24 +1086,83 @@ def assessment_delete(request: Request, assessment_id: str, background: Backgrou
 
 
 @router.get("/admin/problems")
-def problem_bank(request: Request, actor=Depends(require_admin)):
+def problem_bank(request: Request, archived: bool = False, actor=Depends(require_admin)):
+    """The coding test library: active problems, or the archived ones (?archived=true).
+    Deleted problems are never listed."""
     from ..platform_import import problem_from_pack
     from .problem_studio import edited_problem
     with request.app.state.platform.sessions() as db:
         edits = {row.problem_id: row for row in db.scalars(select(ProblemEdit))}
+        states = {row.problem_id: row for row in db.scalars(select(ProblemState))}
+
+        def shown(problem_id):
+            state = states.get(problem_id)
+            if state and state.deleted_at is not None:
+                return False
+            return bool(state and state.archived) == archived
 
         def listed(problem_id, original, source):
+            extra = {"source": source, "archived": archived}
             edit = edits.get(problem_id)
             if not edit:
-                return {**summary(original()), "source": source, "edited": False}
+                return {**summary(original()), **extra, "edited": False}
             try:
-                return {**summary(edited_problem(request.app, edit)), "source": source, "edited": True, "updated_at": edit.updated_at}
+                return {**summary(edited_problem(request.app, edit)), **extra, "edited": True, "updated_at": edit.updated_at}
             except (ValueError, TypeError, KeyError) as exc:
                 # One unusable edit must not hide the library: list the original, flagged.
-                return {**summary(original()), "source": source, "edited": True, "edit_error": str(exc)[:300]}
+                return {**summary(original()), **extra, "edited": True, "edit_error": str(exc)[:300]}
 
-        core = [listed(p.id, lambda p=p: p, "library") for p in request.app.state.store.list()]
-        return core + [listed(row.id, lambda row=row: problem_from_pack(row.payload), "import") for row in db.scalars(select(ImportedProblem))]
+        core = [listed(p.id, lambda p=p: p, "library") for p in request.app.state.store.list() if shown(p.id)]
+        return core + [listed(row.id, lambda row=row: problem_from_pack(row.payload), "import")
+                       for row in db.scalars(select(ImportedProblem)) if shown(row.id)]
+
+
+@router.post("/admin/problems/{problem_id}/{action}")
+def problem_archive(request: Request, problem_id: str, action: Literal["archive", "restore"], actor=Depends(require_admin)):
+    """Archive a library problem (hidden from the library and the assessment editor) or restore it."""
+    with request.app.state.platform.sessions.begin() as db:
+        problem = get_bank_problem(request, db, problem_id)  # 404 for unknown or deleted problems
+        state = db.get(ProblemState, problem_id)
+        if not state:
+            state = ProblemState(problem_id=problem_id)
+            db.add(state)
+        state.archived = action == "archive"
+        state.updated_at = now()
+        audit(db, actor, f"problem.{action}", problem_id, problem.title)
+        return {"id": problem_id, "title": problem.title, "archived": state.archived}
+
+
+@router.delete("/admin/problems/{problem_id}")
+def problem_delete(request: Request, problem_id: str, actor=Depends(require_admin)):
+    """Permanently delete an archived problem from the coding test library.
+
+    Published, closed and archived assessments judge their own frozen copy (ProblemSnapshot),
+    so their candidates' code, results and scores are unaffected. A draft still reads the
+    library, so a problem a draft uses cannot be deleted until the draft drops it. An imported
+    problem's pack is removed; a built-in problem's files stay installed but it is never listed
+    again. Any problem studio edit goes with it."""
+    from .problem_studio import usage
+    with request.app.state.platform.sessions.begin() as db:
+        if request.app.state.platform.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        problem = get_bank_problem(request, db, problem_id)
+        state = db.scalar(select(ProblemState).where(ProblemState.problem_id == problem_id).with_for_update())
+        if not (state and state.archived):
+            raise HTTPException(409, "Only archived problems can be deleted. Archive the problem first.")
+        drafts = [a["title"] for a in reversed(usage(db, problem_id)["draft"])]
+        if drafts:
+            names = ", ".join(f"“{title}”" for title in drafts[:3]) + (f" and {len(drafts) - 3} more" if len(drafts) > 3 else "")
+            raise HTTPException(409, f"This problem is still used by the draft assessment{'s' if len(drafts) > 1 else ''} {names}. "
+                                     "Remove it there, then delete it.")
+        db.execute(delete(ProblemEdit).where(ProblemEdit.problem_id == problem_id))
+        imported = db.get(ImportedProblem, problem_id)
+        if imported and problem_id not in request.app.state.store:
+            db.delete(imported)
+            db.delete(state)
+        else:
+            state.deleted_at = state.updated_at = now()
+        audit(db, actor, "problem.delete", problem_id, problem.title)
+    return {"deleted": True}
 
 
 @router.get("/admin/problems/template")
@@ -1066,6 +1190,9 @@ async def problem_import(request: Request, actor=Depends(require_admin)):
     try:
         with request.app.state.platform.sessions.begin() as db:
             if problem.id in request.app.state.store or db.get(ImportedProblem, problem.id):
+                state = db.get(ProblemState, problem.id)
+                if state and state.deleted_at is not None:
+                    raise HTTPException(409, "This problem ID belonged to a deleted built-in problem. Use a new ID.")
                 raise HTTPException(409, "This problem ID already exists. Use a new ID for a new version.")
             db.add(ImportedProblem(id=problem.id, payload=payload))
             audit(db, actor, "problem.import", problem.id)

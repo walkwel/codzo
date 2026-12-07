@@ -325,6 +325,20 @@ class ProblemEdit(Base):
     updated_by: Mapped[str] = mapped_column(String(32), default="")
 
 
+class ProblemState(Base):
+    """Whether a coding test library problem is archived or deleted.
+
+    Library problems without a row are active. Built-in problems are installed files, so
+    deleting one keeps a row with ``deleted_at`` set and it is never listed again; deleting
+    an imported problem removes its pack and this row together.
+    """
+    __tablename__ = "platform_problem_states"
+    problem_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    deleted_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=now)
+
+
 def maintenance_state(db, name: str) -> MaintenanceTask:
     """The task's shared state row, created on first use and locked for this transaction."""
     state = db.scalar(select(MaintenanceTask).where(MaintenanceTask.name == name).with_for_update())
