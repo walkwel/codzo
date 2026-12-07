@@ -19,7 +19,7 @@ build:
         exit 1
       fi
       set +x
-      curl --request POST --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "http://gitlab.local/api/v4/projects/293/remote_mirrors/26/sync"
+      curl --request POST --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "http://gitlab.local/api/v4/projects/293/remote_mirrors/27/sync"
       set -x
 
       echo "Connecting to remote server to pull, build, and deploy..."
