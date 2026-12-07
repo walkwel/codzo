@@ -119,7 +119,7 @@ export default function Monitor({ initialAssessment }) {
     if (data?.server_time) clock.offset = data.server_time - Date.now() / 1000;
   }, [data?.server_time]);
   const rows = (data?.candidates || []).filter((row) => {
-    const text = `${row.name} ${row.roll_number} ${row.course} ${row.set_name}`.toLowerCase();
+    const text = `${row.name} ${row.roll_number} ${row.course} ${row.email || ""} ${row.phone || ""} ${row.set_name}`.toLowerCase();
     if (search.trim() && !text.includes(search.trim().toLowerCase())) return false;
     if (filter === "in_progress") return row.status === "in_progress";
     if (filter === "ready") return row.status === "ready";
@@ -709,6 +709,16 @@ function CandidateMonitor({ candidateId, onClose, onChanged }) {
         {data.presence && (
           <span>
             Last seen <Ago at={data.presence.last_seen} />
+          </span>
+        )}
+        {c.phone && (
+          <span>
+            Phone <b>{c.phone}</b>
+          </span>
+        )}
+        {c.email && (
+          <span>
+            Email <b>{c.email}</b>
           </span>
         )}
         <Button variant={watching ? "primary" : "secondary"} icon={watching ? EyeOff : Eye} busy={busy === "watch"} onClick={watch} disabled={c.status !== "in_progress"}>

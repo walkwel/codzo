@@ -21,7 +21,7 @@ test('the problem studio shows the candidate view and edits tests, signature and
     if (before.body.edited) await api(admin.request, 'DELETE', `${STUDIO}?revision=${before.body.revision}`);
 
     await page.goto('/');
-    await page.getByRole('button', { name: 'Problem library', exact: true }).click();
+    await page.getByRole('button', { name: 'Coding test library', exact: true }).click();
     await page.getByRole('button', { name: 'Open Two Sum in the problem studio', exact: true }).click();
     let studio = page.getByRole('dialog', { name: 'Problem studio: Two Sum' });
     await expect(studio).toBeVisible();
@@ -113,7 +113,7 @@ test('the problem studio shows the candidate view and edits tests, signature and
     expect(saved.hidden_tests.at(-1)).toMatchObject({ name: 'admin-negatives', input: '{"nums": [-3, 4, 3, 90], "goal": 0}', output: '[0, 2]' });
     expect(saved.starter_code.python.startsWith('# Hint: remember the values you have seen.')).toBe(true);
     expect(saved.hidden_tests.filter((t) => t.library)).toHaveLength(9); // untouched tests are still the installed files
-    await studio.getByRole('button', { name: 'Back to the problem library', exact: true }).click();
+    await studio.getByRole('button', { name: 'Back to the coding test library', exact: true }).click();
     await expect(studio).toHaveCount(0);
     await expect(page.locator('tr').filter({ hasText: 'Two Sum (studio)' }).locator('.problem-edited')).toHaveText('Edited');
 
@@ -143,12 +143,12 @@ test('the problem studio shows the candidate view and edits tests, signature and
     await studio.getByLabel('Title', { exact: true }).fill('Unsaved title');
     await expect(studio).toHaveAccessibleName('Problem studio: Unsaved title');
     await expect(studio.locator('.studio-badges')).toContainText('Unsaved changes');
-    await studio.getByRole('button', { name: 'Back to the problem library', exact: true }).click();
+    await studio.getByRole('button', { name: 'Back to the coding test library', exact: true }).click();
     const leave = page.getByRole('dialog', { name: 'Leave without saving?' });
     await expect(leave).toBeVisible();
     await leave.getByRole('button', { name: 'Keep editing', exact: true }).click();
     await expect(studio.getByLabel('Title', { exact: true })).toHaveValue('Unsaved title');
-    await studio.getByRole('button', { name: 'Back to the problem library', exact: true }).click();
+    await studio.getByRole('button', { name: 'Back to the coding test library', exact: true }).click();
     await leave.getByRole('button', { name: 'Discard changes', exact: true }).click();
     await expect(page.getByRole('dialog', { name: /Problem studio/ })).toHaveCount(0);
     expect((await api(admin.request, 'GET', STUDIO)).body.pack.title).toBe('Two Sum (studio)');

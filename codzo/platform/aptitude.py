@@ -232,6 +232,39 @@ def bank_archive(request: Request, question_id: str, action: Literal["archive", 
         return question_dict(row, include_image=False)
 
 
+def referenced_question_ids(assessment: Assessment) -> set[str]:
+    """Every bank question a draft holds, in the shared list and in each set's own list.
+    (Saving a draft checks both lists, so both must keep pointing at existing questions.)"""
+    shared = (aptitude_config(assessment).get("questions") or [])
+    per_set = [e for s in assessment.sets or [] for e in s.get("aptitude") or []]
+    return {e.get("question_id") for e in shared + per_set}
+
+
+@router.delete("/admin/aptitude/questions/{question_id}")
+def bank_delete(request: Request, question_id: str, actor=Depends(require_admin)):
+    """Permanently delete an archived question from the bank.
+
+    Published, closed and archived assessments keep their own frozen copy of every question
+    (AptitudeSnapshot), so their papers, candidates' answers and scores are unaffected. A
+    draft still reads the bank, so a question a draft uses cannot be deleted until the draft
+    drops it."""
+    with request.app.state.platform.sessions.begin() as db:
+        row = db.scalar(select(AptitudeQuestion).where(AptitudeQuestion.id == question_id).with_for_update())
+        if not row:
+            raise HTTPException(404, "Question was not found")
+        if not row.archived:
+            raise HTTPException(409, "Only archived questions can be deleted. Archive the question first.")
+        drafts = [a.title for a in db.scalars(select(Assessment).where(Assessment.status == "draft").order_by(Assessment.created_at))
+                  if question_id in referenced_question_ids(a)]
+        if drafts:
+            names = ", ".join(f"“{title}”" for title in drafts[:3]) + (f" and {len(drafts) - 3} more" if len(drafts) > 3 else "")
+            raise HTTPException(409, f"This question is still used by the draft assessment{'s' if len(drafts) > 1 else ''} {names}. "
+                                     "Remove it there, then delete it.")
+        audit(db, actor, "aptitude.delete", row.id, row.prompt[:200])
+        db.delete(row)
+    return {"deleted": True}
+
+
 # ---------------------------------------------------------------- import
 
 TEMPLATE_CSV = ("category,difficulty,question,option_a,option_b,option_c,option_d,answer,explanation,marks,tags,lock_options\n"

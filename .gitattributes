@@ -1,3 +1,6 @@
+# Store every text file with LF line endings, whatever the committer's OS or settings
+# (Windows checkouts still get CRLF in the working tree). Binary files are detected and left alone.
+* text=auto
 # Keep generated test data byte-for-byte identical on every OS.
 problems/**/tests/* -text
 # Shell scripts run inside Linux containers.

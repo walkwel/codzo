@@ -55,7 +55,8 @@ def assessment(platform, *, sets=None, publish=True, **overrides):
 def join(platform, current_assessment, *, roll="23CSE001", pin="private-pin-123", **overrides):
     client = TestClient(platform.app)
     body = {"join_code": current_assessment["join_code"], "roll_number": roll,
-            "name": "Aditi Sharma", "course": "B.Tech Computer Science", "pin": pin, **overrides}
+            "name": "Aditi Sharma", "course": "B.Tech Computer Science", "phone": "+91 98765 43210",
+            "email": "aditi.sharma@example.edu", "pin": pin, **overrides}
     response = client.post(PREFIX + "/candidate/join", json=body)
     assert response.status_code == 200, response.text
     return client, response.json(), body

@@ -100,7 +100,7 @@ test('administrator authoring, real candidate evaluation, recovery and reporting
     await captureSurface(admin, testInfo, 'assessment-details-dialog');
     // A coding-only drive: the aptitude round is switched off and coding gets the whole time.
     await dialog.getByRole('button', { name: 'Next: Rounds' }).click();
-    await dialog.getByLabel('Include Round 1 · Aptitude & reasoning').uncheck();
+    await dialog.getByLabel('Include Round 1 · Aptitude & Technical Questionnaire').uncheck();
     await dialog.getByLabel('Round duration (minutes)').fill('30');
     await captureSurface(admin, testInfo, 'assessment-rounds-dialog');
     await dialog.getByRole('button', { name: 'Next: Question sets' }).click();
@@ -140,7 +140,7 @@ test('administrator authoring, real candidate evaluation, recovery and reporting
     await expect(card.getByText('published', { exact: true })).toBeVisible();
     await captureSurface(admin, testInfo, 'admin-assessments');
 
-    await admin.getByRole('button', { name: 'Problem library', exact: true }).click();
+    await admin.getByRole('button', { name: 'Coding test library', exact: true }).click();
     await admin.getByRole('button', { name: 'Import / author problem' }).click();
     dialog = admin.getByRole('dialog', { name: 'Great problems, without the busywork' });
     const pack = { ...seedPack, id: `browser-import-${suffix.toLowerCase()}`, title: `Imported browser problem ${suffix}` };
@@ -148,7 +148,7 @@ test('administrator authoring, real candidate evaluation, recovery and reporting
     await dialog.getByRole('button', { name: 'Validate & preview' }).click();
     await expect(dialog.getByText('Ready to import', { exact: true })).toBeVisible();
     await captureSurface(admin, testInfo, 'problem-import-preview');
-    await dialog.getByRole('button', { name: 'Add to problem library' }).click();
+    await dialog.getByRole('button', { name: 'Add to coding test library' }).click();
     await expect(admin.getByRole('button', { name: pack.title, exact: true })).toBeVisible();
     await captureSurface(admin, testInfo, 'admin-problem-library');
     await admin.getByRole('button', { name: 'Workspace guide', exact: true }).click();
@@ -162,7 +162,8 @@ test('administrator authoring, real candidate evaluation, recovery and reporting
     await candidate.getByLabel('Full name', { exact: true }).fill(candidateName);
     await candidate.getByLabel('Roll / admission number').fill(rollNumber);
     await candidate.getByLabel('Course / program').fill('B.Tech Computer Science');
-    await candidate.getByLabel('Your access PIN').fill(pin);
+    await candidate.getByLabel('Phone number').fill('+91 98765 43210');
+    await candidate.getByLabel('Email address').fill(`candidate-${suffix.toLowerCase()}@example.edu`);
     await candidate.getByRole('button', { name: 'Join assessment', exact: true }).click();
     // The ready page: instructions first; the timer starts only with Start assessment.
     const start = candidate.getByRole('button', { name: 'Start assessment', exact: true });

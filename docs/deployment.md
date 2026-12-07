@@ -127,7 +127,7 @@ Do a campus rehearsal using the real problem bank and language mix before a hiri
 
 ## Backups and restoration
 
-Back up the separately managed PostgreSQL database, the problem bank and the `platform-media` snapshot volume together before and after each assessment. Reports contain personal information and candidate source code; restrict backup access and establish your retention policy.
+Back up the separately managed PostgreSQL database, the problem bank and the `platform-media` snapshot volume together before and after each assessment. Reports contain personal information (including each candidate's phone number and email address) and candidate source code; restrict backup access and establish your retention policy. When the retention period ends, an administrator can delete an assessment from **Assessments** (the trash icon on its card). This permanently removes the assessment with its candidates, answers, submissions, scores, session events and stored snapshots, and writes an `assessment.delete` entry to the audit log (the title and counts only). It is refused while a candidate is still taking the assessment: close it first, which ends their attempts. Export the CSV report beforehand if the results must be kept.
 
 Example for a PostgreSQL container named `common-postgres` and database/user `codzo`/`postgres`: write the binary archive inside the container, then copy it out. Adapt names to your database configuration.
 

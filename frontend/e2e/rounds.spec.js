@@ -135,7 +135,8 @@ test('aptitude and coding rounds in a secure window, monitored, resumed and repo
     await candidate.getByLabel('Full name', { exact: true }).fill(`Rounds Candidate ${suffix}`);
     await candidate.getByLabel('Roll / admission number').fill(`RND-${suffix}`);
     await candidate.getByLabel('Course / program').fill('B.Tech Computer Science');
-    await candidate.getByLabel('Your access PIN').fill(`private-${suffix}`);
+    await candidate.getByLabel('Phone number').fill('+91 98765 43210');
+    await candidate.getByLabel('Email address').fill(`rounds-${suffix.toLowerCase()}@example.edu`);
     await candidate.getByRole('button', { name: 'Join assessment', exact: true }).click();
     const start = candidate.getByRole('button', { name: 'Start assessment', exact: true });
     await expect(start).toBeDisabled();

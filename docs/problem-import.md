@@ -14,7 +14,7 @@ configuration. Never change expected answers during a live round.
 
 ## Problem studio: viewing and editing any problem
 
-Every problem in **Problem library** (installed or imported) opens in the problem
+Every problem in the **Coding test library** (installed or imported) opens in the problem
 studio:
 
 - **Candidate view** shows the problem exactly as candidates see it (statement,

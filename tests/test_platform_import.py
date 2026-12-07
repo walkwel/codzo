@@ -385,7 +385,7 @@ def test_published_imported_problem_is_frozen_and_private_for_candidates(import_
     candidate = TestClient(app)
     response = candidate.post(root + "/candidate/join", json={
         "join_code": assessment["join_code"], "roll_number": "PLACEMENT-123", "name": "Test Candidate",
-        "course": "B.Tech CSE", "pin": "private-candidate-pin",
+        "course": "B.Tech CSE", "phone": "9876543210", "email": "test.candidate@example.edu", "pin": "private-candidate-pin",
     })
     assert response.status_code == 200, response.text
     response = candidate.get(root + "/candidate/problems/" + pack["id"])

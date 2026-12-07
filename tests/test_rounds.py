@@ -730,7 +730,8 @@ def test_safe_exam_browser_config_key_is_verified(platform):
     key = hashlib.sha256(b"walkwel-seb-settings").hexdigest()
     value = rounds_assessment(platform, questions=bank(platform), proctoring={"seb_config_key": key})
     client = TestClient(platform.app)
-    body = {"join_code": value["join_code"], "roll_number": "SEB001", "name": "Ravi Kumar", "course": "B.Tech", "pin": "private-pin-123"}
+    body = {"join_code": value["join_code"], "roll_number": "SEB001", "name": "Ravi Kumar", "course": "B.Tech",
+            "phone": "9876543210", "email": "ravi.kumar@example.edu", "pin": "private-pin-123"}
     assert client.post(PREFIX + "/candidate/join", json=body).status_code == 403
     page = "http://testserver/"
     headers = {"X-Walkwel-SEB-Page-Url": page + "#candidate", "X-Walkwel-SEB-Config-Key-Hash": hashlib.sha256((page + key).encode()).hexdigest()}

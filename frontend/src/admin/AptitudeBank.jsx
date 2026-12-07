@@ -36,7 +36,11 @@ export default function AptitudeBank() {
     [archived, setArchived] = useState(false),
     [editing, setEditing] = useState(null),
     [importing, setImporting] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    // An archived question waiting for "Delete permanently" in the confirmation dialog.
+    [deleting, setDeleting] = useState(null),
+    [deleteBusy, setDeleteBusy] = useState(false),
+    [deleteError, setDeleteError] = useState("");
   const params = new URLSearchParams();
   if (category) params.set("category", category);
   if (difficulty) params.set("difficulty", difficulty);
@@ -63,11 +67,29 @@ export default function AptitudeBank() {
       setError(e.message);
     }
   };
+  const askToDelete = (q) => {
+    setDeleteError("");
+    setDeleting(q);
+  };
+  const remove = async () => {
+    setDeleteBusy(true);
+    setDeleteError("");
+    try {
+      await api(`/admin/aptitude/questions/${deleting.id}`, { method: "DELETE" });
+      setDeleting(null);
+      await reload();
+      await reloadCategories();
+    } catch (e) {
+      setDeleteError(e.message);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
   return (
     <>
       <PageHeading
         eyebrow="REASONING, MEASURED"
-        title="Aptitude bank"
+        title="Aptitude and technical bank"
         description="Four options, one right answer. Build reusable aptitude and reasoning questions for every round."
       >
         <Button variant="secondary" icon={Upload} onClick={() => setImporting(true)}>
@@ -144,6 +166,11 @@ export default function AptitudeBank() {
                   <button className="icon-btn" aria-label={q.archived ? "Restore question" : "Archive question"} title={q.archived ? "Restore" : "Archive"} onClick={() => toggleArchive(q)}>
                     {q.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
                   </button>
+                  {q.archived && (
+                    <button className="icon-btn delete-question" aria-label="Delete question" title="Delete permanently" onClick={() => askToDelete(q)}>
+                      <Trash2 size={16} />
+                    </button>
+                  )}
                   <Button variant="ghost" icon={Pencil} onClick={() => open(q)}>
                     Edit
                   </Button>
@@ -158,7 +185,7 @@ export default function AptitudeBank() {
             icon={Brain}
             error={loadError}
             reload={reload}
-            title={search || category || difficulty ? "No matching questions" : "Start your aptitude bank"}
+            title={search || category || difficulty ? "No matching questions" : "Start your aptitude and technical bank"}
             action={!search && (
               <Button icon={Plus} onClick={() => open(null)}>
                 Write the first question
@@ -170,6 +197,24 @@ export default function AptitudeBank() {
               : "Add quantitative, logical, verbal and data-interpretation questions, or import a spreadsheet."}
           </LoadEmpty>
         </section>
+      )}
+      {deleting && (
+        <Modal title="Delete question permanently?" onClose={() => !deleteBusy && setDeleting(null)}>
+          <p className="modal-copy">
+            This removes the archived question from the bank for good. Assessments that already used it keep their own copy,
+            so candidates' answers and scores are not affected. It cannot be undone.
+          </p>
+          <div className="bank-prompt markdown delete-question-preview" dangerouslySetInnerHTML={render(deleting.prompt)} />
+          <Alert>{deleteError}</Alert>
+          <div className="modal-actions">
+            <Button variant="secondary" onClick={() => setDeleting(null)} disabled={deleteBusy}>
+              Cancel
+            </Button>
+            <Button className="btn-danger" icon={Trash2} busy={deleteBusy} onClick={remove}>
+              Delete permanently
+            </Button>
+          </div>
+        </Modal>
       )}
       {editing && (
         <QuestionEditor

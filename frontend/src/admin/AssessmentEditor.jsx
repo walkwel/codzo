@@ -489,12 +489,12 @@ function AptitudePicker({ bank, loading, error, reload, selected, onChange, shar
     [category, setCategory] = useState("");
   const categories = useMemo(() => [...new Set((bank || []).map((q) => q.category))], [bank]);
   if (loading) return <Loading />;
-  if (!bank) return <LoadEmpty icon={Brain} error={error} reload={reload} title="Couldn't load the aptitude bank" />;
+  if (!bank) return <LoadEmpty icon={Brain} error={error} reload={reload} title="Couldn't load the aptitude and technical bank" />;
   if (!bank.length)
     return (
       <div className="info-note">
         <Brain size={18} />
-        <span>The aptitude bank is empty. Add or import questions under <b>Aptitude bank</b>, then come back to build this round.</span>
+        <span>The aptitude and technical bank is empty. Add or import questions under <b>Aptitude and technical bank</b>, then come back to build this round.</span>
       </div>
     );
   const visible = bank.filter((q) => (!category || q.category === category) && (q.prompt + " " + q.options.join(" ")).toLowerCase().includes(search.toLowerCase()));
@@ -529,7 +529,7 @@ function AptitudePicker({ bank, loading, error, reload, selected, onChange, shar
             <option key={c}>{c}</option>
           ))}
         </select>
-        <SearchBox value={search} onChange={setSearch} placeholder="Search the aptitude bank…" />
+        <SearchBox value={search} onChange={setSearch} placeholder="Search the aptitude and technical bank…" />
       </div>
       <div className="problem-picker">
         {visible.map((q) => {
@@ -565,10 +565,10 @@ function AptitudePicker({ bank, loading, error, reload, selected, onChange, shar
 function ProblemPicker({ bank, loading, error, reload, selected, onChange, written }) {
   const [search, setSearch] = useState("");
   if (loading) return <Loading />;
-  if (!bank) return <LoadEmpty icon={Code2} error={error} reload={reload} title="Couldn't load the problem library" />;
+  if (!bank) return <LoadEmpty icon={Code2} error={error} reload={reload} title="Couldn't load the coding test library" />;
   return (
     <>
-      <SearchBox value={search} onChange={setSearch} placeholder="Search the problem library…" />
+      <SearchBox value={search} onChange={setSearch} placeholder="Search the coding test library…" />
       <div className="problem-picker">
         {bank
           .filter((p) => p.title.toLowerCase().includes(search.toLowerCase()))

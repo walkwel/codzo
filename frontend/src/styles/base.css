@@ -484,6 +484,31 @@ input[type="number"] {
   font-size: 12px;
   line-height: 1.6;
 }
+/* A field the user needs to correct: a red outline and, under it, what to change. */
+.field.field-invalid :is(input, select, textarea),
+.field.field-invalid :is(input, select, textarea):hover:not(:disabled):not(:focus) {
+  border-color: var(--rose-500);
+  background-color: var(--rose-50);
+}
+.field.field-invalid :is(input, select, textarea):focus {
+  border-color: var(--rose-500);
+  background-color: #fff;
+  box-shadow:
+    0 0 0 4px rgb(225 74 112 / 16%),
+    inset 0 1px 2px rgb(13 19 51 / 4%);
+}
+.field > small.field-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--rose-700);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.field-error > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
 /* Red asterisk after the label of a required field. It is drawn by CSS so the label text (and
    every selector that matches it) stays as written; the empty alt text keeps screen readers quiet. */
 .field-required > span::after {

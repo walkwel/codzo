@@ -70,8 +70,7 @@ deploy:
 
       cd "$WORK_DIR"
       echo "Starting the updated application services..."
-      docker compose --env-file ./.env --profile vps up -d --wait database
-      docker compose --env-file ./.env --profile vps up -d frontend api worker sandbox
+      sh ./scripts/deploy-compose.sh frontend api worker sandbox
 
       echo "Waiting for the API container to be ready..."
       for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
