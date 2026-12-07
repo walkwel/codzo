@@ -195,7 +195,7 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     await dialog.getByLabel("Access code").fill(joinCode);
     // A coding-only round with written approaches allowed.
     await dialog.getByRole("button", { name: "Next: Rounds" }).click();
-    await dialog.getByLabel("Include Round 1 · Aptitude & reasoning").uncheck();
+    await dialog.getByLabel("Include Round 1 · Aptitude & Technical Questionnaire").uncheck();
     await dialog.getByLabel("Round duration (minutes)").fill("30");
     await dialog
       .getByRole("checkbox", { name: /Allow written approaches/ })
@@ -262,9 +262,10 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     await candidate
       .getByLabel("Course / program")
       .fill("B.Tech Computer Science");
+    await candidate.getByLabel("Phone number").fill("+91 98765 43210");
     await candidate
-      .getByLabel("Your access PIN")
-      .fill(`written-private-${suffix}`);
+      .getByLabel("Email address")
+      .fill(`written-${suffix.toLowerCase()}@example.edu`);
     await candidate
       .getByRole("button", { name: "Join assessment", exact: true })
       .click();
@@ -471,6 +472,8 @@ test("written approaches preserve code, wait for finish, receive strict protocol
           name: lowName,
           roll_number: `WRITTEN-LOW-${suffix}`,
           course: "B.Tech",
+          phone: "+91 98765 43210",
+          email: `written-low-${suffix.toLowerCase()}@example.edu`,
           pin: `private-low-${suffix}`,
         },
       },

@@ -563,7 +563,8 @@ def monitor(request: Request, assessment_id: str, actor=Depends(require_admin)):
             connected = bool(seen and timestamp - seen < 45)
             camera = _camera_view(c, a, state)
             rows.append({
-                "id": c.id, "name": c.name, "roll_number": c.roll_number, "course": c.course, "set_name": c.set_name,
+                "id": c.id, "name": c.name, "roll_number": c.roll_number, "course": c.course, "phone": c.phone, "email": c.email,
+                "set_name": c.set_name,
                 "status": status, "finish_reason": c.finish_reason, "phase": view["phase"] if view else ("done" if c.finalized_at else "active"),
                 "round": view["round"] if view else ("coding" if status == "in_progress" else None),
                 "round_deadline": view["round_deadline"] if view else None, "deadline": c.deadline if status == "in_progress" else None,
@@ -610,7 +611,8 @@ def monitor_detail(request: Request, candidate_id: str, actor=Depends(require_ad
         consent = (c.attempt_state or {}).get("consent") or {}
         stored, stored_bytes = db.execute(select(func.count(), func.coalesce(func.sum(ProctorMedia.size), 0))
                                           .where(ProctorMedia.candidate_id == c.id)).one()
-        return {"candidate": {"id": c.id, "name": c.name, "roll_number": c.roll_number, "course": c.course, "set_name": c.set_name,
+        return {"candidate": {"id": c.id, "name": c.name, "roll_number": c.roll_number, "course": c.course, "phone": c.phone, "email": c.email,
+                              "set_name": c.set_name,
                               "status": candidate_status(c, a), "finish_reason": c.finish_reason, "deadline": c.deadline,
                               "started_at": c.started_at, "joined_at": c.joined_at, "finalized_at": c.finalized_at},
                 "flow": lifecycle.state_view(c, a), "policy": lifecycle.candidate_policy(c, a),

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   BookOpen,
@@ -19,6 +19,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "./api";
+import { CANDIDATE_FIELDS, FIELD_LABELS, fieldProblem, formProblems, problemSummary, serverProblems } from "./candidateForm";
 import { Alert, Brand, Button, Field, Loading } from "./ui";
 const Admin = lazy(() => import("./Admin"));
 const Candidate = lazy(() => import("./Candidate"));
@@ -80,14 +81,47 @@ function Entry({ onLogin, connectionError }) {
     roll_number: "",
     name: "",
     course: "",
+    phone: "",
+    email: "",
     username: "",
     password: "",
   });
-  const update = (e) =>
-    setForm((p) => ({ ...p, [e.target.name]: e.target.value }));
+  // What to change in each candidate field ("" = fine); shown under the field.
+  const [fieldErrors, setFieldErrors] = useState({});
+  const formRef = useRef(null);
+  const focusField = (name) => requestAnimationFrame(() => formRef.current?.elements.namedItem(name)?.focus());
+  const update = (e) => {
+    const { name, value } = e.target;
+    setForm((p) => ({ ...p, [name]: value }));
+    // A message already shown follows the typing, so it goes as soon as the value is right.
+    if (fieldErrors[name]) setFieldErrors((p) => ({ ...p, [name]: fieldProblem(name, value) }));
+  };
+  // Leaving a field that has something in it checks it; empty fields wait for Join.
+  const check = (e) => {
+    const { name, value } = e.target;
+    if (value.trim()) setFieldErrors((p) => ({ ...p, [name]: fieldProblem(name, value) }));
+  };
+  const fieldProps = (name) => ({
+    name,
+    value: form[name],
+    onChange: update,
+    onBlur: check,
+    // The label element also holds the message while one shows: the name stays the label alone.
+    "aria-label": FIELD_LABELS[name],
+    "aria-invalid": fieldErrors[name] ? true : undefined,
+    "aria-describedby": fieldErrors[name] ? `${name}-problem` : undefined,
+  });
   const submit = async (e) => {
     e.preventDefault();
     setError("");
+    if (mode === "candidate") {
+      const problems = formProblems(form);
+      setFieldErrors(problems);
+      if (Object.keys(problems).length) {
+        focusField(CANDIDATE_FIELDS.find((name) => problems[name]));
+        return;
+      }
+    }
     setBusy(true);
     try {
       await api(mode === "admin" ? "/admin/login" : "/candidate/join", {
@@ -95,19 +129,24 @@ function Entry({ onLogin, connectionError }) {
         body:
           mode === "admin"
             ? { username: form.username, password: form.password }
-            : Object.fromEntries(
-                ["join_code", "roll_number", "name", "course"].map(
-                  (k) => [k, form[k].trim()],
-                ),
-              ),
+            : Object.fromEntries(CANDIDATE_FIELDS.map((k) => [k, form[k].trim()])),
       });
       await onLogin();
     } catch (e) {
-      setError(e.message);
+      if (mode === "candidate") {
+        const { fields, general } = serverProblems(e, form);
+        setFieldErrors(fields);
+        setError(general);
+        const first = CANDIDATE_FIELDS.find((name) => fields[name]);
+        if (first) focusField(first);
+      } else {
+        setError(e.message);
+      }
     } finally {
       setBusy(false);
     }
   };
+  const summary = mode === "candidate" ? problemSummary(fieldErrors) : "";
   return (
     <div className="entry">
       <nav className="entry-nav">
@@ -241,58 +280,80 @@ function Entry({ onLogin, connectionError }) {
                 ? "Sign in to create opportunities and discover talent."
                 : "Enter your details to join your coding assessment."}
             </p>
-            <form onSubmit={submit}>
-              <Alert>{error || connectionError}</Alert>
+            {/* The candidate form checks itself, so every problem gets its own plain message. */}
+            <form onSubmit={submit} ref={formRef} noValidate={mode === "candidate"}>
+              <Alert>{error || summary || connectionError}</Alert>
               {mode === "candidate" ? (
                 <>
                   <Field
                     label="Assessment code"
                     hint="Your placement coordinator will share this code."
                     required
+                    error={fieldErrors.join_code}
+                    errorId="join_code-problem"
                   >
                     <input
-                      name="join_code"
+                      {...fieldProps("join_code")}
                       placeholder="e.g. WALKWEL-2026"
                       required
                       maxLength={64}
-                      value={form.join_code}
-                      onChange={update}
                       autoComplete="off"
                       className="uppercase"
                     />
                   </Field>
                   <div className="form-grid">
-                    <Field label="Full name" required>
+                    <Field label="Full name" required error={fieldErrors.name} errorId="name-problem">
                       <input
-                        name="name"
+                        {...fieldProps("name")}
                         required
                         maxLength={120}
                         placeholder="Your full name"
-                        value={form.name}
-                        onChange={update}
                         autoComplete="name"
                       />
                     </Field>
-                    <Field label="Roll / admission number" required>
+                    <Field label="Roll / admission number" required error={fieldErrors.roll_number} errorId="roll_number-problem">
                       <input
-                        name="roll_number"
+                        {...fieldProps("roll_number")}
                         required
                         maxLength={80}
                         placeholder="e.g. 22CSE1042"
-                        value={form.roll_number}
-                        onChange={update}
                         autoComplete="username"
                       />
                     </Field>
                   </div>
-                  <Field label="Course / program" required>
+                  <Field label="Course / program" required error={fieldErrors.course} errorId="course-problem">
                     <input
-                      name="course"
+                      {...fieldProps("course")}
                       required
                       maxLength={120}
                       placeholder="e.g. B.Tech — Computer Science"
-                      value={form.course}
-                      onChange={update}
+                    />
+                  </Field>
+                  <Field
+                    label="Phone number"
+                    hint="Your mobile number. Spaces, dashes and +91 are fine."
+                    required
+                    error={fieldErrors.phone}
+                    errorId="phone-problem"
+                  >
+                    <input
+                      {...fieldProps("phone")}
+                      type="tel"
+                      inputMode="tel"
+                      required
+                      maxLength={20}
+                      placeholder="e.g. 98765 43210"
+                      autoComplete="tel"
+                    />
+                  </Field>
+                  <Field label="Email address" required error={fieldErrors.email} errorId="email-problem">
+                    <input
+                      {...fieldProps("email")}
+                      type="email"
+                      required
+                      maxLength={254}
+                      placeholder="e.g. name@college.edu"
+                      autoComplete="email"
                     />
                   </Field>
                   <p className="form-note">

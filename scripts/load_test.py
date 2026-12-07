@@ -88,6 +88,7 @@ async def run(args):
             return await request(clients[index], "enroll", "POST", prefix + "/candidate/join", json={
                 "join_code": args.join_code, "roll_number": f"{args.roll_prefix}{index:05}",
                 "name": f"Rehearsal Candidate {index:05}", "course": "Authorized capacity rehearsal",
+                "phone": f"9{index:09d}", "email": f"rehearsal{index:05}@example.com",
                 "pin": secrets.token_urlsafe(18),
             })
 

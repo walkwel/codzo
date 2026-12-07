@@ -41,7 +41,20 @@ notice if a figure ever fails to load. Through the API, `same_for_all_sets` defa
 
 ## Candidate flow
 
-1. **Join** with the access code, name, roll number, course and private PIN. Joining
+1. **Join** with the access code, name, roll number, course, phone number and email
+   address (all required; the PIN is optional). The phone and email are validated, stored
+   with the candidate, shown to administrators in the candidate list, the candidate report
+   and the live monitor, searchable there, and exported as `phone` and `email` columns of the
+   CSV report. A candidate whose attempt began before these were collected supplies them the
+   next time they sign in; details already on file are never overwritten. The form checks
+   every field before sending and says under each one exactly what to change (for example
+   "This has only 5 digits. Enter your full mobile number (10 digits)…"); the server gives
+   the same messages. Two messages point at the deployment rather than the candidate:
+   *"The assessment server has not been updated for this sign-in form…"* means the browser
+   has the new page but the API is an older build (rebuild and restart the API; with Compose,
+   `docker compose up -d --build api worker frontend`), and *"This page was opened from an
+   address the assessment server does not accept…"* means the page was opened through an
+   address other than `CODZO_PUBLIC_ORIGIN`. Joining
    allocates the set but does not start any timer.
 2. **Ready page** – admin-managed instructions, the allocated set, the rounds with their
    durations, do's and don'ts, a system check (browser, fullscreen, keyboard lock, single

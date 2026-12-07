@@ -7,13 +7,15 @@ import io
 import json
 import math
 import os
+import re
 import secrets
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only
@@ -23,9 +25,9 @@ from ..languages import LANGUAGES
 from ..problems import Problem
 from . import attempts as lifecycle
 from .attempts import activate_written, candidate_status  # re-exported for workers and tests
-from .database import (Admin, AptitudeQuestion, AptitudeSnapshot, Assessment, Audit, CameraExemption, Candidate, Draft,
-                       ImportedProblem, IntegrityEvent, LoginSession, Presence, ProblemEdit, ProblemSnapshot, ResponseChoice, Submission,
-                       now)
+from .database import (Admin, AptitudeAnswer, AptitudeQuestion, AptitudeSnapshot, Assessment, Audit, CameraExemption, Candidate,
+                       CandidateMessage, Draft, ImportedProblem, IntegrityEvent, LoginSession, Presence, ProblemEdit, ProblemSnapshot,
+                       ProctorMedia, ResponseChoice, ResumeRequest, Submission, now)
 from .security import (COOKIE, hash_password, identity, require_admin, require_candidate, require_safe_exam_browser, set_session,
                        throttle, verify_password)
 
@@ -42,12 +44,103 @@ class AdminLogin(StrictModel):
     password: str = Field(min_length=1, max_length=256)
 
 
+# A phone number is digits with the usual separators and an optional leading "+"; an email
+# address is a plain local@domain.tld. Both are stored as typed (after trimming).
+PHONE_CHARACTERS = re.compile(r"^\+?\(?[0-9][0-9 ().-]*$")
+EMAIL_ADDRESS = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                           r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
+EMAIL_LOCAL_CHARACTER = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]")
+PHONE_EXAMPLE = "for example 98765 43210 or +91 98765 43210"
+EMAIL_EXAMPLE = "for example name@college.edu"
+
+
+def _quoted(characters: str) -> str:
+    """“a”, “b” and “c” (at most five, each once)."""
+    shown = [f"“{c}”" for c in dict.fromkeys(characters)][:5]
+    return f"{', '.join(shown[:-1])} and {shown[-1]}" if len(shown) > 1 else shown[0]
+
+
+def phone_problem(value: str) -> str:
+    """What to change in a phone number, in plain words ("" when it is fine).
+
+    The sign-in form (frontend/src/candidateForm.js) applies the same checks in the same order."""
+    if not value:
+        return f"Enter your phone number, {PHONE_EXAMPLE}."
+    unusable = "".join(c for c in value if c not in "0123456789 ()+.-")
+    if unusable:
+        return f"A phone number can only have digits (spaces and dashes are fine). Remove {_quoted(unusable)}."
+    if "+" in value[1:]:
+        return f"Put + only at the very start, before the country code, {PHONE_EXAMPLE}."
+    digits = sum(c.isdigit() for c in value)
+    if digits < 7:
+        return f"This has only {digits} {'digit' if digits == 1 else 'digits'}. Enter your full mobile number (10 digits), {PHONE_EXAMPLE}."
+    if digits > 15:
+        return f"This has {digits} digits, which is too many for a phone number. Check for extra digits."
+    if len(value) > 20:
+        return f"This is too long. Write the number with at most 20 characters, {PHONE_EXAMPLE}."
+    if not PHONE_CHARACTERS.fullmatch(value):
+        return f"Start with a digit, or with + followed straight away by the country code, {PHONE_EXAMPLE}."
+    return ""
+
+
+def email_problem(value: str) -> str:
+    """What to change in an email address, in plain words ("" when it is fine); same checks as the form."""
+    if not value:
+        return f"Enter your email address, {EMAIL_EXAMPLE}."
+    if any(c.isspace() for c in value):
+        return "Remove the spaces from your email address."
+    if "@" not in value:
+        return f"An email address needs an @, {EMAIL_EXAMPLE}."
+    if value.count("@") > 1:
+        return "Use only one @ in your email address."
+    local, domain = value.split("@")
+    if not local:
+        return f"Add your name before the @, {EMAIL_EXAMPLE}."
+    if not domain:
+        return f"Add the part after the @, {EMAIL_EXAMPLE}."
+    if len(value) > 254:
+        return "This email address is too long (at most 254 characters)."
+    if len(local) > 64:
+        return "The part before the @ is too long (at most 64 characters)."
+    unusable = EMAIL_LOCAL_CHARACTER.sub("", local)
+    if unusable:
+        return f"The part before the @ can't contain {_quoted(unusable)}."
+    if ".." in value:
+        return "Remove the double dot (..) from your email address."
+    if "." not in domain:
+        return f"The part after the @ needs a dot and an ending, for example {local}@college.edu."
+    if re.search(r"[^A-Za-z0-9.-]", domain):
+        return "The part after the @ can only have letters, digits, dots and dashes."
+    if not EMAIL_ADDRESS.fullmatch(value):
+        return f"Check the part after the @, {EMAIL_EXAMPLE}."
+    return ""
+
+
 class Join(StrictModel):
     join_code: str = Field(min_length=3, max_length=32)
     roll_number: str = Field(min_length=1, max_length=80)
     name: str = Field(min_length=2, max_length=120)
     course: str = Field(min_length=1, max_length=120)
+    # Lengths are checked in the validators, so a wrong value always gets the plain-words message.
+    phone: str
+    email: str
     pin: str = Field(default="", max_length=128)
+
+    # The message goes through the context, so characters the candidate typed (a "{", say)
+    # can never be read as part of a message template.
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, value: str) -> str:
+        if problem := phone_problem(value):
+            raise PydanticCustomError("phone", "{problem}", {"problem": problem})
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        if problem := email_problem(value):
+            raise PydanticCustomError("email", "{problem}", {"problem": problem})
+        return value
 
     @field_validator("pin")
     @classmethod
@@ -512,6 +605,7 @@ def report_dict(db, candidate, assessment, best=None, event_count=None, state=No
     maximum = round(coding_max + aptitude.get("max", 0), 2)
     view = lifecycle.state_view(candidate, assessment)
     return {"id": candidate.id, "name": candidate.name, "roll_number": candidate.roll_number, "course": candidate.course,
+            "phone": candidate.phone, "email": candidate.email,
             "assessment_id": assessment.id, "assessment_title": assessment.title, "set_name": candidate.set_name,
             "status": candidate_status(candidate, assessment), "started_at": candidate.started_at, "deadline": candidate.deadline,
             "joined_at": candidate.joined_at, "finish_reason": candidate.finish_reason,
@@ -881,6 +975,51 @@ def assessment_transition(request: Request, assessment_id: str, action: Literal[
         return assessment_dict(db, a)
 
 
+@router.delete("/admin/assessments/{assessment_id}")
+def assessment_delete(request: Request, assessment_id: str, background: BackgroundTasks, actor=Depends(require_admin)):
+    """Permanently delete an assessment and everything recorded under it: its candidates, their
+    answers, submissions, scores, events and stored photos. Refused while a candidate is still
+    working on it. Closing a live assessment ends those attempts, after which it can be deleted."""
+    from .proctoring import _remove_media, _unlink_media, media_root
+
+    def forget_photos(paths: list[str], folder: str):
+        _unlink_media(paths)
+        try:
+            (media_root() / folder).rmdir()  # the assessment's own folder, once nothing is left in it
+        except OSError:
+            pass
+
+    with request.app.state.platform.sessions.begin() as db:
+        if request.app.state.platform.is_sqlite:
+            db.execute(text("BEGIN IMMEDIATE"))
+        # Assessment first, as every candidate request locks it: this waits for work in flight.
+        a = db.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+        if not a:
+            raise HTTPException(404, "Assessment was not found")
+        people = db.scalars(select(Candidate).where(Candidate.assessment_id == a.id)).all()
+        working = sum(1 for c in people if candidate_status(c, a) in {"ready", "in_progress"})
+        if working:
+            raise HTTPException(409, f"{working} {'candidate is' if working == 1 else 'candidates are'} taking this assessment right now. "
+                                     "Close it first to end their attempts, then delete it.")
+        title, candidates = a.title, len(people)
+        mine = select(Candidate.id).where(Candidate.assessment_id == a.id)
+        # Children before parents: the foreign keys are enforced. The photo files go after the commit.
+        photos, _, paths = _remove_media(db, or_(ProctorMedia.assessment_id == a.id, ProctorMedia.candidate_id.in_(mine)))
+        db.execute(delete(ResponseChoice).where(ResponseChoice.candidate_id.in_(mine)))
+        db.execute(delete(Submission).where(or_(Submission.assessment_id == a.id, Submission.candidate_id.in_(mine))))
+        for model in (Draft, IntegrityEvent, AptitudeAnswer, Presence, ResumeRequest, CandidateMessage):
+            db.execute(delete(model).where(model.candidate_id.in_(mine)))
+        db.execute(delete(LoginSession).where(LoginSession.role == "candidate", LoginSession.subject_id.in_(mine)))
+        db.execute(delete(Candidate).where(Candidate.assessment_id == a.id))
+        for model in (AptitudeSnapshot, ProblemSnapshot, CameraExemption):
+            db.execute(delete(model).where(model.assessment_id == a.id))
+        audit(db, actor, "assessment.delete", a.id, f"{title} · {candidates} candidates · {photos} photos")
+        folder = a.id
+        db.delete(a)
+    background.add_task(forget_photos, paths, folder)  # after the response: the disk work never delays it
+    return {"deleted": True, "candidates": candidates, "photos": photos}
+
+
 @router.get("/admin/problems")
 def problem_bank(request: Request, actor=Depends(require_admin)):
     from ..platform_import import problem_from_pack
@@ -959,6 +1098,12 @@ def candidate_join(request: Request, response: Response, body: Join):
         if c:
             if body.pin and not verify_password(body.pin, c.pin_hash):
                 raise HTTPException(401, "This roll number is already registered. Contact your assessment coordinator to resume.")
+            # Attempts that began before contact details were collected pick them up when the
+            # candidate signs in again. Details already on file are never overwritten here.
+            if not c.phone:
+                c.phone = body.phone
+            if not c.email:
+                c.email = body.email
         else:
             if a.status != "published":
                 raise HTTPException(409, "This assessment is not accepting candidates")
@@ -972,12 +1117,12 @@ def candidate_join(request: Request, response: Response, body: Join):
             options = [s["name"] for s in a.sets if counts.get(s["name"], 0) == minimum]
             if lifecycle.uses_rounds(a):
                 # Joining allocates the set; the timers start from the ready page.
-                c = Candidate(assessment_id=a.id, roll_number=roll, name=body.name, course=body.course, pin_hash=pin_hash,
-                              set_name=secrets.choice(options), started_at=timestamp, joined_at=timestamp,
+                c = Candidate(assessment_id=a.id, roll_number=roll, name=body.name, course=body.course, phone=body.phone, email=body.email,
+                              pin_hash=pin_hash, set_name=secrets.choice(options), started_at=timestamp, joined_at=timestamp,
                               deadline=lifecycle.placeholder_deadline(a, timestamp), attempt_state=lifecycle.new_state(a))
             else:
                 deadline = min(timestamp + a.duration_minutes * 60, a.ends_at or float("inf"))
-                c = Candidate(assessment_id=a.id, roll_number=roll, name=body.name, course=body.course,
+                c = Candidate(assessment_id=a.id, roll_number=roll, name=body.name, course=body.course, phone=body.phone, email=body.email,
                               pin_hash=pin_hash, set_name=secrets.choice(options), started_at=timestamp, deadline=deadline, joined_at=timestamp)
             db.add(c)
             db.flush()
@@ -1200,7 +1345,7 @@ def filter_reports(rows, sort, response_type, grading_state, min_score, max_scor
     rows = [r for r in rows if (response_type == "all" or r["answer_mode"] == response_type or response_type in {"code", "written"} and r["answer_mode"] == "mixed")
             and (grading_state == "all" or r["grade_status"] == grading_state)
             and (min_score is None or r["score"] >= min_score) and (max_score is None or r["score"] <= max_score)
-            and (not search or search in f'{r["name"]} {r["roll_number"]} {r["course"]}'.casefold())
+            and (not search or search in f'{r["name"]} {r["roll_number"]} {r["course"]} {r["email"]} {r["phone"]}'.casefold())
             and (not status or status == "all" or r["status"] == status)]
     if sort == "score_desc":
         rows.sort(key=lambda r: (-r["percentage"], -r["score"], r["roll_number"], r["id"]))
@@ -1275,7 +1420,7 @@ def csv_report(request: Request, assessment_id: str | None = None, sort: Literal
         q = select(Candidate).order_by(Candidate.started_at)
         if assessment_id:
             q = q.where(Candidate.assessment_id == assessment_id)
-        fields = ["roll_number", "name", "course", "assessment_title", "set_name", "status", "finish_reason", "score", "max_score", "percentage",
+        fields = ["roll_number", "name", "course", "phone", "email", "assessment_title", "set_name", "status", "finish_reason", "score", "max_score", "percentage",
                   "aptitude_score", "aptitude_max", "aptitude_correct", "aptitude_wrong", "aptitude_answered", "aptitude_questions",
                   "coding_score", "coding_max", "code_score", "written_score", "answer_mode", "grade_status", "score_provisional",
                   "code_pending", "code_failed", "written_pending", "written_failed", "written_review_pending", "violations",

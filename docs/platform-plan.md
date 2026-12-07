@@ -22,7 +22,7 @@ flowchart LR
 
 SQLite supports a local single-process demonstration. PostgreSQL is the intended multi-worker deployment. The database owns enrollment identity, sessions, immutable set assignment, deadlines, submitted code and evaluation state. Refreshing a tab or restarting the web process cannot reset a timer, reroll a set or lose an accepted queue item.
 
-Each candidate belongs to an assessment and receives one set. The candidate supplies a roll/admission identifier, name, course and the assessment access code. Enrollment credentials identify the assessment; they do not prove that the person owns a roll number. For a real campus round, distribute access details privately, verify the roster on site and keep candidate session cookies private. Existing registrations cannot be taken over using only their public roll number.
+Each candidate belongs to an assessment and receives one set. The candidate supplies a roll/admission identifier, name, course, phone number, email address and the assessment access code. Enrollment credentials identify the assessment; they do not prove that the person owns a roll number. For a real campus round, distribute access details privately, verify the roster on site and keep candidate session cookies private. Existing registrations cannot be taken over using only their public roll number.
 
 Administrators bootstrap through deployment secrets, sign in with a hashed password, and use a separate administrator session. Cookies are HttpOnly and SameSite; production uses Secure cookies behind HTTPS. Mutation routes require same-origin requests. Hidden tests, reference solutions, administrator exports and other candidates' records are never candidate API fields.
 

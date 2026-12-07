@@ -56,6 +56,8 @@ export async function joinAs(request, joinCode, overrides = {}) {
     roll_number: `ROLL-${suffix}`,
     name: `Candidate ${suffix}`,
     course: 'B.Tech Computer Science',
+    phone: '+91 98765 43210',
+    email: `candidate-${suffix.toLowerCase()}@example.edu`,
     pin: `pin-${suffix}`,
     ...overrides,
   };

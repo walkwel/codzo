@@ -71,6 +71,9 @@ class Candidate(Base):
     roll_number: Mapped[str] = mapped_column(String(80))
     name: Mapped[str] = mapped_column(String(120))
     course: Mapped[str] = mapped_column(String(120))
+    # Contact details given at sign-in. Attempts that predate them hold an empty string.
+    phone: Mapped[str] = mapped_column(String(32), default="", server_default="")
+    email: Mapped[str] = mapped_column(String(254), default="", server_default="")
     pin_hash: Mapped[str] = mapped_column(Text)
     set_name: Mapped[str] = mapped_column(String(64))
     started_at: Mapped[float] = mapped_column(Float, default=now)
@@ -410,7 +413,9 @@ class Database:
             additions = {
                 "platform_assessments": {"rounds": "JSON NOT NULL DEFAULT '{}'", "proctoring": "JSON NOT NULL DEFAULT '{}'",
                                          "ready_page": "JSON NOT NULL DEFAULT '{}'"},
-                "platform_candidates": {"joined_at": "FLOAT", "attempt_state": "JSON"},
+                # Candidate contact details: additive and defaulted, so older releases simply ignore them.
+                "platform_candidates": {"joined_at": "FLOAT", "attempt_state": "JSON",
+                                        "phone": "VARCHAR(32) NOT NULL DEFAULT ''", "email": "VARCHAR(254) NOT NULL DEFAULT ''"},
                 "platform_submissions": {"diagnostic": "TEXT"},
                 "platform_events": {"severity": "VARCHAR(10) NOT NULL DEFAULT 'info'", "round": "VARCHAR(16)"},
                 # Background snapshot compression (nullable: older releases simply ignore them).

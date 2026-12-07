@@ -1,8 +1,27 @@
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, detail) {
     super(message);
     this.status = status;
+    // The server's own detail: a list of field problems for a refused form, kept so a
+    // form can show each one beside its field.
+    this.detail = detail;
   }
+}
+// "phone" → "Phone", "roll_number" → "Roll number".
+const fieldName = (loc) => {
+  const name = (loc || []).slice(1).join(" › ").replaceAll("_", " ");
+  return name ? name[0].toUpperCase() + name.slice(1) : "Request";
+};
+function describeProblems(detail) {
+  return detail
+    .map((x) =>
+      x.type === "extra_forbidden"
+        ? `${fieldName(x.loc)} is not accepted by this server, which may be running an older version. Ask an administrator to update it, then reload this page.`
+        : x.type === "missing"
+          ? `${fieldName(x.loc)} is required.`
+          : `${fieldName(x.loc)}: ${x.msg}`,
+    )
+    .join(" ");
 }
 // Safe Exam Browser (when an assessment requires it) exposes a Config Key hash
 // for this page through its JavaScript API; the server verifies it on every call.
@@ -56,13 +75,12 @@ export async function api(path, options = {}) {
     const detail = body.detail;
     throw new ApiError(
       Array.isArray(detail)
-        ? detail
-            .map((x) => `${x.loc?.slice(1).join(".") || "Request"}: ${x.msg}`)
-            .join("; ")
+        ? describeProblems(detail)
         : typeof detail === "string"
           ? detail
           : "The request could not be completed. Please try again.",
       response.status,
+      detail,
     );
   }
   return body;

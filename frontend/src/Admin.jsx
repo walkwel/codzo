@@ -39,6 +39,7 @@ import {
   Sparkles,
   Target,
   Terminal,
+  Trash2,
   Trophy,
   Upload,
   Users,
@@ -476,13 +477,24 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
     [confirm, setConfirm] = useState(null),
     [actionError, setActionError] = useState(""),
     [busy, setBusy] = useState(false),
-    [copied, setCopied] = useState("");
+    [copied, setCopied] = useState(""),
+    // Deleting an assessment that has candidates also deletes their results: it has to be ticked.
+    [understood, setUnderstood] = useState(false);
+  const askToDelete = (a) => {
+    setActionError("");
+    setUnderstood(false);
+    setConfirm({ a, action: "delete" });
+  };
+  const deleting = confirm?.action === "delete";
   const action = async () => {
     setBusy(true);
     try {
-      await api(`/admin/assessments/${confirm.a.id}/${confirm.action}`, {
-        method: "POST",
-      });
+      await api(
+        deleting
+          ? `/admin/assessments/${confirm.a.id}`
+          : `/admin/assessments/${confirm.a.id}/${confirm.action}`,
+        { method: deleting ? "DELETE" : "POST" },
+      );
       setConfirm(null);
       await reload();
     } catch (e) {
@@ -647,6 +659,14 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
                       Archive
                     </Button>
                   ) : null}
+                  <button
+                    className="icon-btn delete-assessment"
+                    aria-label={`Delete ${a.title}`}
+                    title="Delete assessment"
+                    onClick={() => askToDelete(a)}
+                  >
+                    <Trash2 size={16} />
+                  </button>
                 </div>
               </div>
             </article>
@@ -684,11 +704,16 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
           onClose={() => setConfirm(null)}
         >
           <p className="modal-copy">
-            {confirm.action === "publish"
-              ? "Publishing freezes the problems, scoring, and sets. Candidates can join using the access code."
-              : confirm.action === "close"
-                ? "This will stop candidates from making further changes. Submissions already in the queue will still be evaluated."
-                : "This moves the closed assessment out of your active workspace. Reports and submitted code are retained."}
+            {deleting
+              ? (confirm.a.candidate_count
+                  ? `This permanently deletes the assessment and everything recorded under it: ${plural(confirm.a.candidate_count, "candidate")}, their answers, submissions, scores, session events and stored photos. It cannot be undone. Download the CSV report first if you want to keep the results.`
+                  : "This permanently deletes the assessment and its settings. It cannot be undone.") +
+                (confirm.a.status === "published" ? " Its access code stops working immediately." : "")
+              : confirm.action === "publish"
+                ? "Publishing freezes the problems, scoring, and sets. Candidates can join using the access code."
+                : confirm.action === "close"
+                  ? "This will stop candidates from making further changes. Submissions already in the queue will still be evaluated."
+                  : "This moves the closed assessment out of your active workspace. Reports and submitted code are retained."}
           </p>
           {confirm.action === "publish" && confirm.a.allow_written && (
             <div className="info-note">
@@ -703,18 +728,45 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
             </div>
           )}
           <h3 className="confirm-name">{confirm.a.title}</h3>
+          {deleting && confirm.a.candidate_count > 0 && (
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={understood}
+                onChange={(e) => setUnderstood(e.target.checked)}
+              />
+              <span>
+                <b>I understand this permanently deletes the results</b>
+                <small>
+                  {plural(confirm.a.candidate_count, "candidate")} and everything they submitted will be removed.
+                </small>
+              </span>
+            </label>
+          )}
           <Alert>{actionError}</Alert>
           <div className="modal-actions">
             <Button variant="secondary" onClick={() => setConfirm(null)}>
               Cancel
             </Button>
-            <Button busy={busy} onClick={action}>
-              {confirm.action === "publish"
-                ? "Publish assessment"
-                : confirm.action === "close"
-                  ? "Close assessment"
-                  : "Archive assessment"}
-            </Button>
+            {deleting ? (
+              <Button
+                className="btn-danger"
+                icon={Trash2}
+                busy={busy}
+                disabled={confirm.a.candidate_count > 0 && !understood}
+                onClick={action}
+              >
+                Delete permanently
+              </Button>
+            ) : (
+              <Button busy={busy} onClick={action}>
+                {confirm.action === "publish"
+                  ? "Publish assessment"
+                  : confirm.action === "close"
+                    ? "Close assessment"
+                    : "Archive assessment"}
+              </Button>
+            )}
           </div>
         </Modal>
       )}
@@ -1085,7 +1137,7 @@ function Candidates({ reports = false }) {
   const rows = (data || []).filter(
     (c) =>
       (!search.trim() ||
-        (c.name + " " + c.roll_number + " " + c.course)
+        (`${c.name} ${c.roll_number} ${c.course} ${c.email || ""} ${c.phone || ""}`)
           .toLowerCase()
           .includes(search.trim().toLowerCase())) &&
       (status === "all" || c.status === status),
@@ -1218,7 +1270,7 @@ function Candidates({ reports = false }) {
         <SearchBox
           value={search}
           onChange={setSearch}
-          placeholder="Name, roll number, or course…"
+          placeholder="Name, roll number, course, email or phone…"
         />
       </div>
       <div className="candidate-score-filters">
@@ -1531,6 +1583,16 @@ function CandidateTable({ rows, onSelect }) {
                 <small>
                   {c.roll_number} <span>·</span> {c.course}
                 </small>
+                {c.email && (
+                  <small className="candidate-contact" title={c.email}>
+                    {c.email}
+                  </small>
+                )}
+                {c.phone && (
+                  <small className="candidate-contact" title={c.phone}>
+                    {c.phone}
+                  </small>
+                )}
               </div>
             </div>
           </td>
@@ -1621,6 +1683,7 @@ function CandidateDetail({ detail, onClose, onUpdated }) {
           <small>
             {date(c.started_at)} at {time(c.started_at)}
           </small>
+          {(c.email || c.phone) && <small>{[c.email, c.phone].filter(Boolean).join(" · ")}</small>}
         </div>
         <Badge tone={["auto_submitted", "connection_lost", "terminated"].includes(c.status) ? "rose" : undefined}>
           {statusLabel(c)}
@@ -2778,7 +2841,7 @@ function Guide() {
           {
             icon: Users,
             title: "3. Invite your candidates",
-            text: "Share the assessment code with your college coordinator. Candidates join with their name, roll number, and course, then read the ready page, pass the system check and accept the rules before their timer starts.",
+            text: "Share the assessment code with your college coordinator. Candidates join with their name, roll number, course, phone number and email, then read the ready page, pass the system check and accept the rules before their timer starts.",
           },
           {
             icon: Activity,

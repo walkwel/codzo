@@ -54,12 +54,22 @@ export function Badge({ children, tone }) {
     </span>
   );
 }
-export function Field({ label, children, hint, required }) {
+// ``error`` replaces the hint while it applies. It is hidden from the label (so the field's
+// name stays its label) and read out through the input's aria-describedby={errorId}.
+export function Field({ label, children, hint, required, error, errorId }) {
+  const classes = ["field", required && "field-required", error && "field-invalid"].filter(Boolean).join(" ");
   return (
-    <label className={required ? "field field-required" : "field"}>
+    <label className={classes}>
       <span>{label}</span>
       {children}
-      {hint && <small>{hint}</small>}
+      {error ? (
+        <small className="field-error" id={errorId} aria-hidden="true">
+          <CircleAlert size={14} />
+          <span>{error}</span>
+        </small>
+      ) : (
+        hint && <small>{hint}</small>
+      )}
     </label>
   );
 }
