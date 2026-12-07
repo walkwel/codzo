@@ -266,6 +266,25 @@
   align-items: center;
   gap: 4px;
 }
+/* Delete: only on archived questions, in the danger colour. */
+.bank-card-bottom .icon-btn.delete-question {
+  color: var(--rose-600);
+}
+.bank-card-bottom .icon-btn.delete-question:hover:not(:disabled) {
+  border-color: var(--rose-200);
+  background: var(--rose-50);
+  color: var(--rose-700);
+}
+/* The question being deleted, shown in the confirmation dialog. */
+.delete-question-preview {
+  max-height: 160px;
+  overflow: auto;
+  margin: 4px 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--ink-50);
+}
 .bank-tags {
   display: flex;
   flex-wrap: wrap;
