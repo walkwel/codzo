@@ -73,8 +73,8 @@ const navItems = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
   { id: "assessments", label: "Assessments", icon: ClipboardList },
   { id: "monitor", label: "Live monitor", icon: Radar },
-  { id: "aptitude", label: "Aptitude bank", icon: Brain },
-  { id: "problems", label: "Problem library", icon: Code2 },
+  { id: "aptitude", label: "Aptitude and technical bank", icon: Brain },
+  { id: "problems", label: "Coding test library", icon: Code2 },
   { id: "candidates", label: "Candidates", icon: Users },
   { id: "reports", label: "Reports & insights", icon: BarChart3 },
 ];
@@ -791,7 +791,7 @@ function Problems() {
     <>
       <PageHeading
         eyebrow="A LIBRARY OF POSSIBILITIES"
-        title="Problem library"
+        title="Coding test library"
         description="Thoughtful problems. Meaningful signals. Built around your compiler."
       >
         <Button icon={Upload} onClick={() => setImporting(true)}>
@@ -1105,7 +1105,7 @@ function ImportProblem({ onClose, onImported }) {
         </Button>
         {preview && (
           <Button icon={Check} busy={busy} onClick={() => submit(true)}>
-            Add to problem library
+            Add to coding test library
           </Button>
         )}
       </div>
@@ -2831,7 +2831,7 @@ function Guide() {
           {
             icon: Code2,
             title: "1. Build your banks",
-            text: "Add aptitude and reasoning questions in the Aptitude bank (four options, one answer, optional figure, CSV/JSON import). Use the tested problem library or import JSON packs with examples and hidden tests. Open any problem in the problem studio to see it as candidates do, run a reference solution, and edit its statement, tests, signature or starter code.",
+            text: "Add aptitude, reasoning and technical questions in the Aptitude and technical bank (four options, one answer, optional figure, CSV/JSON import). Use the tested problems in the Coding test library or import JSON packs with examples and hidden tests. Open any problem in the problem studio to see it as candidates do, run a reference solution, and edit its statement, tests, signature or starter code.",
           },
           {
             icon: Layers3,

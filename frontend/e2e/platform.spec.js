@@ -140,7 +140,7 @@ test('administrator authoring, real candidate evaluation, recovery and reporting
     await expect(card.getByText('published', { exact: true })).toBeVisible();
     await captureSurface(admin, testInfo, 'admin-assessments');
 
-    await admin.getByRole('button', { name: 'Problem library', exact: true }).click();
+    await admin.getByRole('button', { name: 'Coding test library', exact: true }).click();
     await admin.getByRole('button', { name: 'Import / author problem' }).click();
     dialog = admin.getByRole('dialog', { name: 'Great problems, without the busywork' });
     const pack = { ...seedPack, id: `browser-import-${suffix.toLowerCase()}`, title: `Imported browser problem ${suffix}` };
@@ -148,7 +148,7 @@ test('administrator authoring, real candidate evaluation, recovery and reporting
     await dialog.getByRole('button', { name: 'Validate & preview' }).click();
     await expect(dialog.getByText('Ready to import', { exact: true })).toBeVisible();
     await captureSurface(admin, testInfo, 'problem-import-preview');
-    await dialog.getByRole('button', { name: 'Add to problem library' }).click();
+    await dialog.getByRole('button', { name: 'Add to coding test library' }).click();
     await expect(admin.getByRole('button', { name: pack.title, exact: true })).toBeVisible();
     await captureSurface(admin, testInfo, 'admin-problem-library');
     await admin.getByRole('button', { name: 'Workspace guide', exact: true }).click();

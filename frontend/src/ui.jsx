@@ -15,7 +15,7 @@ export function Brand({ dark = false }) {
       <img src="/assets/walkwel-logo.png" alt="Walkwel Technology" />
       <span className="brand-divider" />
       <strong>
-        assess<span>by Walkwel</span>
+        talent<span>by Walkwel</span>
       </strong>
     </a>
   );
@@ -173,7 +173,7 @@ export function Modal({ title, description, children, onClose, wide = false }) {
       >
         <header>
           <div>
-            <span className="eyebrow">WALKWEL ASSESS</span>
+            <span className="eyebrow">WALKWEL TALENT</span>
             <h2>{title}</h2>
             {description && <p>{description}</p>}
           </div>

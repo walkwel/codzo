@@ -8,7 +8,7 @@ An assessment can be a coding test or combine multiple rounds, such as aptitude 
 
 ## What the platform provides
 
-- **Assessment authoring:** Create and schedule assessments, organize questions into balanced sets, assign marks, and reuse or edit content in a problem library and aptitude question bank. Administrators can also preview and import problem packs.
+- **Assessment authoring:** Create and schedule assessments, organize questions into balanced sets, assign marks, and reuse or edit content in a coding test library and an aptitude and technical question bank. Administrators can also preview and import problem packs.
 - **Candidate test experience:** Participants join with an assessment access code, receive their assigned questions, and work in a timed browser session. Progress and code drafts are saved so a refresh or reconnect does not discard work.
 - **Coding assessments:** Candidates solve programming problems in C, C++, Java or Python using a browser-based Monaco editor. They can run visible examples while working and submit solutions for evaluation against hidden tests.
 - **Written reasoning:** When enabled, a coding problem can accept a written algorithm or pseudocode response as an alternative to code. Optional AI-assisted grading uses a defined rubric and remains available for administrator review.

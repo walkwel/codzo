@@ -170,8 +170,9 @@ function Entry({ onLogin, connectionError }) {
             <br /> <em>great potential.</em>
           </h1>
           <p>
-            Bring your ideas. Write your best code. Take the first step toward
-            building something meaningful at Walkwel Technology.
+            Assess your aptitude, technical knowledge, and coding skills to take
+            the first step toward building something meaningful at Walkwel
+            Technology.
           </p>
           <div className="language-line">
             <span>YOUR LOGIC. YOUR LANGUAGE.</span>
@@ -278,7 +279,7 @@ function Entry({ onLogin, connectionError }) {
             <p>
               {mode === "admin"
                 ? "Sign in to create opportunities and discover talent."
-                : "Enter your details to join your coding assessment."}
+                : "Enter your details to test your aptitude, technical knowledge, and coding skills, and take the first step toward becoming part of Walkwel Technology."}
             </p>
             {/* The candidate form checks itself, so every problem gets its own plain message. */}
             <form onSubmit={submit} ref={formRef} noValidate={mode === "candidate"}>

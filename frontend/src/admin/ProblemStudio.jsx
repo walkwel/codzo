@@ -302,7 +302,7 @@ export default function ProblemStudio({ problemId, onClose, onChanged }) {
   return (
     <div className="studio-layer" role="dialog" aria-modal="true" aria-label={`Problem studio: ${title}`} ref={ref}>
       <header className="studio-header">
-        <button type="button" className="studio-back" onClick={requestClose} aria-label="Back to the problem library">
+        <button type="button" className="studio-back" onClick={requestClose} aria-label="Back to the coding test library">
           <ArrowLeft size={17} />
           <span>Library</span>
         </button>

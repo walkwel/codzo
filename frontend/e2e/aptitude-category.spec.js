@@ -27,7 +27,7 @@ test('aptitude questions choose their category from a dropdown, and can still ad
   try {
     const suffix = unique();
     await page.goto('/');
-    await page.getByRole('button', { name: 'Aptitude bank', exact: true }).click();
+    await page.getByRole('button', { name: 'Aptitude and technical bank', exact: true }).click();
     await page.getByRole('button', { name: 'New question', exact: true }).click();
     let dialog = page.getByRole('dialog', { name: 'New aptitude question' });
     const category = dialog.getByRole('combobox', { name: 'Category' });
