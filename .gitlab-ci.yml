@@ -104,7 +104,6 @@ cleanup:
       cd "$WORK_DIR"
       echo "Removing leftover test containers and image..."
       docker compose --env-file ./.env --profile test rm --stop --force test
-      docker image rm codzo/test:latest
 
       echo "Pruning unused Codzo images..."
       docker image prune --all --force --filter "label=com.walkwel.codzo.managed=true"
