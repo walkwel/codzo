@@ -37,8 +37,10 @@ services:
         com.walkwel.codzo.managed: "true"
     privileged: true
     shm_size: 1gb
+    cpus: ${CODZO_SANDBOX_CPUS:-3.5}
+    mem_limit: 2g
     command:
-      - -parallelism=${CODZO_SANDBOX_PARALLELISM:-5}
+      - -parallelism=${CODZO_SANDBOX_PARALLELISM:-6}
       - -file-timeout=30m
       - -src-prefix=/problems
       - -auth-token=${CODZO_SANDBOX_TOKEN:?Set CODZO_SANDBOX_TOKEN in .env}
@@ -57,6 +59,16 @@ services:
     depends_on:
       sandbox:
         condition: service_started
+    command:
+      - uvicorn
+      - codzo.api:app
+      - --host=0.0.0.0
+      - --port=8000
+      - --workers=${CODZO_API_WORKERS:-4}
+      - --timeout-keep-alive=60
+      - --proxy-headers
+      # All peers on the API's Docker networks must be trusted.
+      - --forwarded-allow-ips=*
     environment:
       <<: *platform-environment
       CODZO_WORKER_ENABLED: 'false'
