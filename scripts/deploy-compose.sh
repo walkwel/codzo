@@ -22,3 +22,21 @@ if ! docker network inspect --format '{{range .Containers}}{{println .Name}}{{en
 fi
 
 docker compose up --build -d "$@"
+
+copy_frontend_assets=false
+if [ "$#" -eq 0 ]; then
+    copy_frontend_assets=true
+else
+    for service in "$@"; do
+        if [ "$service" = frontend ]; then
+            copy_frontend_assets=true
+            break
+        fi
+    done
+fi
+
+if [ "$copy_frontend_assets" = true ]; then
+    host_app_dir="$(pwd)/codzo/static/app"
+    mkdir -p "$host_app_dir"
+    docker compose cp frontend:/usr/share/nginx/html/assets "$host_app_dir"
+fi
