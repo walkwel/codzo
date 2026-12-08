@@ -15,7 +15,7 @@ export function Brand({ dark = false }) {
       <img src="/assets/walkwel-logo.png" alt="Walkwel Technology" />
       <span className="brand-divider" />
       <strong>
-        talent<span>by Walkwel</span>
+        Talent<span>by Walkwel</span>
       </strong>
     </a>
   );
