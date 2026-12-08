@@ -1207,6 +1207,38 @@ def admin_problem_detail(request: Request, problem_id: str, actor=Depends(requir
         return problem_detail(get_bank_problem(request, db, problem_id))
 
 
+JOIN_LOCK_NAMESPACE = 7301  # first key of pg_advisory_xact_lock(namespace, hashtext(assessment id))
+
+
+def lock_joins(db, assessment_id: str) -> None:
+    """Serialise joins to one assessment until the transaction ends.
+
+    PostgreSQL only: SQLite's BEGIN IMMEDIATE already serialises every writer. Joins
+    must not overlap each other (balanced set allocation, pre-approvals consumed once),
+    but they need not wait for the assessment's candidates, whose heartbeats, answers
+    and saves hold the assessment row FOR SHARE.
+    """
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:namespace, hashtext(:id))"),
+                   {"namespace": JOIN_LOCK_NAMESPACE, "id": assessment_id})
+
+
+def join_lock(db, join_code: str) -> Assessment | None:
+    """The assessment for ``join_code``, locked for a join.
+
+    The row is only share-locked, so candidates' requests run on while joins queue on
+    the advisory lock; publishing, closing, editing or deleting the assessment (FOR
+    UPDATE) still waits for joins in progress, as before.
+    """
+    assessment_id = db.scalar(select(Assessment.id).where(Assessment.join_code == join_code))
+    if not assessment_id:
+        return None
+    lock_joins(db, assessment_id)
+    a = db.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update(read=True))
+    # The code may have changed while this join waited (as FOR UPDATE's re-check did).
+    return a if a and a.join_code == join_code else None
+
+
 @router.post("/candidate/join")
 def candidate_join(request: Request, response: Response, body: Join):
     throttle(request, "candidate_join", 1200, 60)
@@ -1216,7 +1248,7 @@ def candidate_join(request: Request, response: Response, body: Join):
     with database.sessions.begin() as db:
         if database.is_sqlite:
             db.execute(text("BEGIN IMMEDIATE"))
-        a = db.scalar(select(Assessment).where(Assessment.join_code == body.join_code.upper()).with_for_update())
+        a = join_lock(db, body.join_code.upper())
         if not a:
             raise HTTPException(404, "This assessment code was not found")
         require_safe_exam_browser(request, (a.proctoring or {}).get("seb_config_key") or "")

@@ -288,6 +288,41 @@ def test_time_drives_rounds_without_requests(platform):
         assert db.get(Candidate, attempt["id"]).finish_reason == "expired"
 
 
+def test_answers_within_the_grace_window_after_the_aptitude_deadline_are_saved(platform):
+    questions = bank(platform)
+    value = rounds_assessment(platform, questions=questions, proctoring={"lockdown": False})
+    client, attempt, _ = join(platform, value)
+    start(client)
+    items = paper(client)["questions"]
+    shift(platform, attempt["id"], 30 * 60 + 0.5)  # half a second past the aptitude deadline
+    # The save itself records the round as ended on time, then must still be accepted.
+    assert answer(client, items[3], 2).status_code == 200
+    # Another request (a heartbeat) has committed that ending before the next late answer.
+    assert client.post(PREFIX + "/candidate/heartbeat", json={"client_id": CLIENT["client_id"], "secure": GOOD}).status_code == 200
+    with platform.db.sessions() as db:
+        ended = db.get(Candidate, attempt["id"]).attempt_state["rounds"][0]
+        assert ended["end_reason"] == "time_up"
+    assert answer(client, items[0], 1).status_code == 200
+    batch = client.post(PREFIX + "/candidate/aptitude/answers",
+                        json={"answers": [{"question_id": items[1]["id"], "option": items[1]["options"][0]["key"]}]})
+    assert batch.status_code == 200, batch.text
+    with platform.db.sessions() as db:
+        row = db.scalar(select(AptitudeAnswer).where(AptitudeAnswer.candidate_id == attempt["id"], AptitudeAnswer.question_id == items[0]["id"]))
+        assert row.choice is not None
+        assert ended["ended_at"] < row.answered_at < ended["ended_at"] + lifecycle.SAVE_GRACE_SECONDS
+    shift(platform, attempt["id"], 2)  # now 2.5 s past the deadline: outside the grace window
+    assert answer(client, items[2], 0).status_code == 409
+    flow = client.get(PREFIX + "/candidate/attempt").json()["flow"]
+    assert flow["phase"] == "between" and flow["rounds"][0]["end_reason"] == "time_up"
+    # When aptitude is the only round, its deadline ends the attempt and no grace applies (as before).
+    only = rounds_assessment(platform, questions=questions, coding=False, proctoring={"lockdown": False})
+    other, solo, _ = join(platform, only, roll="APT-ONLY-1")
+    start(other)
+    item = paper(other)["questions"][0]
+    shift(platform, solo["id"], 30 * 60 + 0.5)
+    assert answer(other, item, 0).status_code == 409
+
+
 def test_overall_deadline_caps_later_rounds(platform):
     value = rounds_assessment(platform, questions=bank(platform), proctoring={"lockdown": False}, duration_minutes=70)
     client, attempt, _ = join(platform, value)
@@ -477,6 +512,104 @@ def test_monitor_messages_live_view_media_and_terminate(platform, tmp_path, monk
 def monitor_row(platform, assessment_id, candidate_id):
     board = platform.admin.get(PREFIX + f"/admin/monitor?assessment_id={assessment_id}").json()
     return next(r for r in board["candidates"] if r["id"] == candidate_id)
+
+
+def beat(client, **secure):
+    response = client.post(PREFIX + "/candidate/heartbeat", json={"client_id": "browser-tab-0001", "secure": {**GOOD, **secure}})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_heartbeat_pace_follows_the_reconnect_grace_a_live_view_and_a_countdown(platform):
+    questions = bank(platform)
+    paces = {}
+    for grace in (30, 60, 120, 180, 600):
+        value = rounds_assessment(platform, questions=questions, proctoring={"reconnect_grace_seconds": grace})
+        client, _, _ = join(platform, value, roll=f"PACE-{grace}")
+        start(client)
+        paces[grace] = beat(client)["heartbeat_seconds"]
+    # At least six reports within the reconnect grace, never slower than every 30 s.
+    assert paces == {30: 10, 60: 10, 120: 20, 180: 30, 600: 30}
+
+    value = rounds_assessment(platform, questions=questions, proctoring={"reconnect_grace_seconds": 180})
+    client, attempt, _ = join(platform, value, roll="PACE-LIVE")
+    start(client)
+    assert beat(client)["heartbeat_seconds"] == 30
+    watch = PREFIX + f"/admin/candidates/{attempt['id']}/watch"
+    assert platform.admin.post(watch, json={"seconds": 120}).status_code == 200
+    watched = beat(client)
+    assert watched["live"] and watched["snapshot_interval"] == 5 and watched["heartbeat_seconds"] == 10
+    assert platform.admin.post(watch, json={"seconds": 0}).status_code == 200
+    assert beat(client)["heartbeat_seconds"] == 30
+    hidden = beat(client, visible=False)  # opens the grace countdown
+    assert hidden["lock"]["open"] and hidden["heartbeat_seconds"] == 10
+    restored = beat(client)
+    assert restored["lock"]["open"] is None and restored["heartbeat_seconds"] == 30
+    assert restored["status"] == "in_progress"
+
+
+def test_heartbeat_reports_what_the_attempt_page_shows(platform):
+    """The browser reloads the attempt only when a heartbeat's status, deadline, rounds or
+    policy differ from the attempt it shows, so both must describe it the same way."""
+    value = rounds_assessment(platform, questions=bank(platform))  # camera required
+    client, attempt, _ = join(platform, value)
+    start(client)
+    fields = ("status", "deadline", "flow", "proctoring")
+
+    def matches():
+        shown = client.get(PREFIX + "/candidate/attempt").json()
+        reported = beat(client)
+        assert {k: reported[k] for k in fields} == {k: shown[k] for k in fields}
+        return reported
+
+    first = matches()
+    assert first["proctoring"]["camera"] == "required" and first["flow"]["round"] == "aptitude"
+    # The placement team lets this candidate continue without a camera: the next heartbeat says so.
+    granted = platform.admin.post(PREFIX + f"/admin/candidates/{attempt['id']}/camera-exemption",
+                                  json={"reason": "Lab desktop has no webcam; invigilator present"})
+    assert granted.status_code == 200
+    exempt = matches()
+    assert exempt["proctoring"]["camera"] == "optional" and exempt["proctoring"]["camera_exempt"] is True
+    # Time moves the attempt to the break between rounds: the heartbeat shows it too.
+    shift(platform, attempt["id"], 30 * 60 + 5)
+    with platform.db.sessions.begin() as db:
+        db.get(Presence, attempt["id"]).last_seen = time.time()  # it kept reporting meanwhile
+    between = matches()
+    assert between["flow"]["phase"] == "between" and between["flow"]["round"] is None
+    assert between["flow"]["rounds"][0]["status"] == "completed"
+
+
+def test_a_heartbeat_that_ends_the_attempt_reports_the_outcome(platform):
+    value = rounds_assessment(platform, questions=bank(platform))
+    silent, quiet, _ = join(platform, value, roll="ENDS-001")
+    late, overtime, _ = join(platform, value, roll="ENDS-002")
+    for client in (silent, late):
+        start(client)
+    shift(platform, quiet["id"], 200)  # no report for longer than the 120 s reconnect grace
+    lost = beat(silent)
+    assert lost["status"] == "connection_lost" and lost["flow"]["phase"] == "done"
+    assert silent.get(PREFIX + "/candidate/attempt").json()["status"] == "connection_lost"
+    shift(platform, overtime["id"], 120 * 60 + 5)  # the whole assessment time is over
+    expired = beat(late)
+    assert expired["status"] == "expired" and expired["flow"]["phase"] == "done"
+    assert beat(late)["status"] == "expired"  # and later reports keep saying so
+
+
+def test_monitor_connection_window_follows_the_heartbeat_pace(platform):
+    questions = bank(platform)
+    for grace, connected_for in ((180, 85), (60, 45)):
+        value = rounds_assessment(platform, questions=questions, proctoring={"reconnect_grace_seconds": grace})
+        client, attempt, _ = join(platform, value, roll=f"SEEN-{grace}")
+        start(client)
+        beat(client)
+        assert monitor_row(platform, value["id"], attempt["id"])["connected"]
+        shift(platform, attempt["id"], connected_for - 5)  # one missed report is not a disconnection
+        assert monitor_row(platform, value["id"], attempt["id"])["connected"]
+        shift(platform, attempt["id"], 10)
+        row = monitor_row(platform, value["id"], attempt["id"])
+        assert not row["connected"] and row["status"] == "in_progress"
+        beat(client)
+        assert monitor_row(platform, value["id"], attempt["id"])["connected"]
 
 
 def test_optional_camera_lets_candidates_start_without_it_and_records_it(platform):
