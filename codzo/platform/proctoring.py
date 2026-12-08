@@ -28,6 +28,24 @@ logger = logging.getLogger(__name__)
 
 MAX_MEDIA_BYTES = 250_000
 FINISHED = {"completed", "expired", "closed", "auto_submitted", "connection_lost", "terminated"}
+# Heartbeat pace the server asks of each secure window (seconds).
+HEARTBEAT_FAST_SECONDS = 10
+HEARTBEAT_IDLE_SECONDS = 30
+
+
+def heartbeat_seconds(policy: dict, urgent: bool = False) -> int:
+    """How often a secure window reports. A live view or an open grace countdown needs
+    prompt reports; otherwise the window reports at least six times within the
+    reconnect grace, so a missed report or two never ends an attempt as disconnected."""
+    if urgent:
+        return HEARTBEAT_FAST_SECONDS
+    return max(HEARTBEAT_FAST_SECONDS, min(HEARTBEAT_IDLE_SECONDS, int(policy["reconnect_grace_seconds"]) // 6))
+
+
+def connected_seconds(policy: dict) -> int:
+    """How recent a heartbeat must be for the monitor to show the candidate as connected:
+    one missed report plus slack (45 s at the 10-second pace)."""
+    return 2 * heartbeat_seconds(policy) + 25
 
 
 def media_root() -> Path:
@@ -158,12 +176,18 @@ class RollNumbersBody(StrictModel):
 
 
 def _context(request, db, candidate_id, *, lock=True):
+    c, a, configured, _ = _context_ending(request, db, candidate_id, lock=lock)
+    return c, a, configured
+
+
+def _context_ending(request, db, candidate_id, *, lock=True):
+    """:func:`_context`, and whether its enforcement ended the attempt just now. That
+    ending is committed at once, so the request must not use ``db`` after it."""
     from .router import candidate_context, written_configured
     c, a = candidate_context(db, candidate_id, lock=lock)
     configured = written_configured(request, a.written_policy)
-    if lock:
-        lifecycle.persist(db, c, a, configured)
-    return c, a, configured
+    ended = lifecycle.persist(db, c, a, configured) if lock else False
+    return c, a, configured, ended
 
 
 def _begin(request, db):
@@ -374,11 +398,15 @@ def round_action(request: Request, key: Literal["aptitude", "coding"], action: L
 
 @router.post("/candidate/heartbeat")
 def heartbeat(request: Request, body: HeartbeatBody, candidate_id=Depends(require_candidate)):
-    from .router import candidate_status
+    from .router import candidate_status, client_policy
     lifecycle.limit_candidate(candidate_id, "heartbeat", 40)
     with request.app.state.platform.sessions.begin() as db:
         _begin(request, db)
-        c, a, configured = _context(request, db, candidate_id)
+        c, a, configured, ended = _context_ending(request, db, candidate_id)
+        if ended:
+            # This report found the attempt over (time, a lost connection, an expired
+            # countdown) and ended it; the browser needs that outcome now.
+            return _status_payload(request, db, c, a)
         presence = db.get(Presence, c.id)
         timestamp = now()
         if presence and presence.client_id and presence.client_id != body.client_id and timestamp - presence.last_seen < 30:
@@ -400,8 +428,13 @@ def heartbeat(request: Request, body: HeartbeatBody, candidate_id=Depends(requir
         messages = db.scalars(select(CandidateMessage).where(CandidateMessage.candidate_id == c.id, CandidateMessage.acknowledged_at.is_(None))
                               .order_by(CandidateMessage.created_at)).all()
         live = bool(presence.live_until and presence.live_until > timestamp)
+        counting_down = bool(((c.attempt_state or {}).get("lock") or {}).get("open"))
+        # The browser reloads the attempt only when this report shows a change, so it
+        # carries the candidate's secure-window policy (a camera exemption, for one).
         return {**_status_payload(request, db, c, a), "live": live,
                 "snapshot_interval": 5 if live else policy["snapshot_interval_seconds"],
+                "heartbeat_seconds": heartbeat_seconds(policy, urgent=live or counting_down),
+                "proctoring": client_policy(a, c) if c.attempt_state else None,
                 "messages": [{"id": m.id, "kind": m.kind, "text": m.text, "created_at": m.created_at} for m in messages]}
 
 
@@ -560,7 +593,7 @@ def monitor(request: Request, assessment_id: str, actor=Depends(require_admin)):
             state = (p.state or {}) if p else {}
             status = candidate_status(c, a, timestamp)
             seen = p.last_seen if p else None
-            connected = bool(seen and timestamp - seen < 45)
+            connected = bool(seen and timestamp - seen < connected_seconds(policy))
             camera = _camera_view(c, a, state)
             rows.append({
                 "id": c.id, "name": c.name, "roll_number": c.roll_number, "course": c.course, "phone": c.phone, "email": c.email,
@@ -905,13 +938,15 @@ def camera_exemptions(request: Request, assessment_id: str, body: CameraExemptio
     """Allow many candidates to start without a camera at once: chosen candidates (such
     as everyone waiting on the ready page) or pasted roll numbers. A roll number that
     has not joined yet is allowed in advance and applied when it joins."""
-    from .router import audit, written_configured
+    from .router import audit, lock_joins, written_configured
     rolls = _normal_rolls(body.roll_numbers)
     ids = list(dict.fromkeys(body.candidate_ids))
     if not rolls and not ids:
         raise HTTPException(422, "Choose candidates or enter roll numbers")
     with request.app.state.platform.sessions.begin() as db:
         _begin(request, db)
+        # A roll number joining right now either sees this allowance or is found joined here.
+        lock_joins(db, assessment_id)
         a = db.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update(read=True))
         if not a:
             raise HTTPException(404, "Assessment was not found")

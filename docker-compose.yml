@@ -61,6 +61,13 @@ services:
       <<: *platform-environment
       CODZO_WORKER_ENABLED: 'false'
       CODZO_MEDIA_DIR: /app/data/media
+      # API processes (uvicorn reads WEB_CONCURRENCY as its --workers default). One process
+      # serves about 30 requests/s; 700 candidates need roughly 50-130/s. Each process opens
+      # up to CODZO_API_DB_POOL_SIZE + CODZO_API_DB_MAX_OVERFLOW database connections, so
+      # workers x (size + overflow) + 24 (evaluation worker) must stay below max_connections.
+      WEB_CONCURRENCY: ${CODZO_API_WORKERS:-4}
+      CODZO_DB_POOL_SIZE: ${CODZO_API_DB_POOL_SIZE:-8}
+      CODZO_DB_MAX_OVERFLOW: ${CODZO_API_DB_MAX_OVERFLOW:-8}
     volumes:
       - ./problems:/app/problems:ro
       # Proctoring snapshots (admin-only); keep on a persistent, backed-up volume.

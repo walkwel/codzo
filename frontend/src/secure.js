@@ -5,7 +5,10 @@
 import { useEffect, useState } from "react";
 import { api, uploadSnapshot } from "./api";
 
+// The server sets the heartbeat pace (heartbeat_seconds): every 10 s while an
+// administrator watches live or a grace countdown runs, otherwise up to every 30 s.
 const HEARTBEAT_MS = 10_000;
+const HEARTBEAT_JITTER_MS = 1_500;
 const BLUR_DEBOUNCE_MS = 1_000;
 const BREAKING = new Set([
   "fullscreen_exit",
@@ -15,6 +18,13 @@ const BREAKING = new Set([
   "camera_ended",
   "multiple_displays",
 ]);
+
+// What the attempt page shows from the server's view of an attempt; heartbeats and the
+// attempt itself both carry these fields. The secure window tracks the lock itself.
+function attemptKey({ status, deadline, flow, proctoring }) {
+  const { violations, lock_open, ...rest } = flow || {};
+  return JSON.stringify([status, deadline ?? null, rest, proctoring ?? null]);
+}
 
 export const CAPTURE_HTTPS_MESSAGE =
   "Camera and screen sharing require HTTPS when opening this assessment over a local network address. Ask your placement team for the HTTPS assessment link.";
@@ -115,6 +125,11 @@ class SecureSession {
     this.listeners = new Set();
     this.handlers = [];
     this.timers = [];
+    this.heartbeatTimer = null;
+    this.heartbeatDue = 0;
+    this.heartbeatMs = HEARTBEAT_MS;
+    this.attemptKey = null; // the attempt the page shows, as a heartbeat would describe it
+    this.reportsChanges = false; // the server's heartbeat describes the attempt (newer servers)
     this.blurTimer = null;
     this.pending = new Map();
     this.internal = "";
@@ -298,9 +313,9 @@ class SecureSession {
     this.snapshotInterval = Number(this.policy.snapshot_interval_seconds || 60);
     if (this.active) return this.emit();
     this.active = true;
+    this.heartbeatMs = HEARTBEAT_MS;
     this.listen();
     this.heartbeat();
-    this.timers.push(setInterval(() => this.heartbeat(), HEARTBEAT_MS + Math.round(Math.random() * 1500)));
     this.timers.push(setInterval(() => this.flush(), 10_000));
     this.scheduleSnapshots(3_000);
     this.snapshot("identity");
@@ -327,6 +342,8 @@ class SecureSession {
     this.handlers = [];
     this.timers.forEach((t) => clearInterval(t) || clearTimeout(t));
     this.timers = [];
+    clearTimeout(this.heartbeatTimer);
+    this.heartbeatTimer = null;
     clearTimeout(this.blurTimer);
     clearTimeout(this.snapshotTimer);
     this.flush();
@@ -512,7 +529,13 @@ class SecureSession {
     if (result.server_time) this.offset = result.server_time * 1000 - Date.now();
     if (result.lock) this.lock = result.lock;
     if (result.status && result.status !== "in_progress") this.onStatus(result.status);
+    this.hurryHeartbeat();
     this.emit();
+  }
+
+  // The attempt the page shows, so a heartbeat can tell when it is out of date.
+  noteAttempt(attempt) {
+    if (attempt?.flow) this.attemptKey = attemptKey(attempt);
   }
 
   breakWindow(kind, detail) {
@@ -523,6 +546,7 @@ class SecureSession {
       ...(this.lock || {}),
       open: { kind, since: (Date.now() + this.offset) / 1000, deadline: (Date.now() + this.offset) / 1000 + Number(this.policy.grace_seconds || 15), pending: true },
     };
+    this.hurryHeartbeat();
     this.emit();
     this.send(kind, detail);
   }
@@ -541,8 +565,28 @@ class SecureSession {
     }
   }
 
+  heartbeatDelay() {
+    const pace = this.live || this.lock?.open ? HEARTBEAT_MS : this.heartbeatMs;
+    return pace + Math.round(Math.random() * HEARTBEAT_JITTER_MS);
+  }
+
+  scheduleHeartbeat(delay = this.heartbeatDelay()) {
+    clearTimeout(this.heartbeatTimer);
+    if (!this.active) return;
+    this.heartbeatDue = Date.now() + delay;
+    this.heartbeatTimer = setTimeout(() => this.heartbeat(), delay);
+  }
+
+  // A grace countdown or a live view needs the fast pace now, not after the current wait.
+  hurryHeartbeat() {
+    if (this.active && (this.live || this.lock?.open) && this.heartbeatDue - Date.now() > HEARTBEAT_MS + HEARTBEAT_JITTER_MS)
+      this.scheduleHeartbeat();
+  }
+
   async heartbeat() {
     if (!this.active) return;
+    // The next report is scheduled first, so a slow or stalled request never stops them.
+    this.scheduleHeartbeat();
     const context = this.context() || {};
     try {
       const result = await api("/candidate/heartbeat", {
@@ -552,6 +596,8 @@ class SecureSession {
                 answered: Number.isFinite(context.answered) ? context.answered : null, online: navigator.onLine },
       });
       this.live = Boolean(result.live);
+      const pace = Number(result.heartbeat_seconds);
+      if (pace > 0) this.heartbeatMs = Math.min(60, Math.max(5, pace)) * 1000;
       const interval = Number(result.snapshot_interval || this.policy.snapshot_interval_seconds || 60);
       if (interval !== this.snapshotInterval) {
         this.snapshotInterval = interval;
@@ -561,7 +607,18 @@ class SecureSession {
         const seen = new Set(this.messages.map((m) => m.id));
         this.messages = [...this.messages, ...result.messages.filter((m) => !seen.has(m.id))];
       }
+      // The page reloads the attempt only when the server's view of it has changed: a
+      // round ended or opened, the deadline moved, or this candidate's policy changed.
+      // An older server's heartbeat lacks the policy; the page then keeps reloading often.
+      this.reportsChanges = "proctoring" in result && "heartbeat_seconds" in result;
+      const key = result.flow && this.reportsChanges ? attemptKey(result) : null;
+      const stale = key !== null && this.attemptKey !== null && key !== this.attemptKey;
+      if (key !== null && this.attemptKey === null) this.attemptKey = key;
       this.apply(result);
+      if (stale && result.status === "in_progress") {
+        this.attemptKey = key;
+        this.onStatus(result.status);
+      }
       if (!this.breakingKind() && this.lock?.open) this.tryRestore();
     } catch {
       this.emit();

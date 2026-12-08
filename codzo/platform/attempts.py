@@ -257,7 +257,16 @@ def round_open(candidate: Candidate, assessment: Assessment, key: str, timestamp
     if not candidate.attempt_state:
         return key == "coding" and timestamp < candidate.deadline
     s = resolve(candidate.attempt_state, candidate.deadline, timestamp - grace)
-    return current_round(s) == key
+    if current_round(s) == key:
+        return True
+    if grace > 0:
+        # A request or the supervisor may already have recorded the round as ended on
+        # time; work arriving within the grace window after that deadline still belongs
+        # to it. A round the candidate submitted early gets no grace.
+        r = round_entry(candidate.attempt_state, key)
+        return bool(r and r.get("end_reason") == "time_up" and r.get("ended_at") is not None
+                    and timestamp - grace < r["ended_at"])
+    return False
 
 
 def has_round(assessment: Assessment, key: str) -> bool:

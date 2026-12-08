@@ -368,6 +368,15 @@ class Throttle(Base):
     count: Mapped[int] = mapped_column(Integer, default=0)
 
 
+def _pool_setting(name: str, default: int, *, minimum: int) -> int:
+    """A whole-number pool setting from the environment; anything invalid keeps the default."""
+    try:
+        value = int(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+    return value if value >= minimum else default
+
+
 class Database:
     def __init__(self, url: str | None = None):
         url = url or os.getenv("CODZO_DATABASE_URL") or os.getenv("DATABASE_URL") or "sqlite:///./data/walkwel.db"
@@ -379,7 +388,11 @@ class Database:
         if sqlite and ":memory:" not in url:
             db_path = url.split("///", 1)[-1]
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        kwargs = {"connect_args": {"check_same_thread": False, "timeout": 30}} if sqlite else {"pool_size": 12, "max_overflow": 12, "pool_pre_ping": True}
+        kwargs = {"connect_args": {"check_same_thread": False, "timeout": 30}} if sqlite else {
+            # Per process: with several API workers, workers x (size + overflow) plus the
+            # evaluation worker's pool must stay under PostgreSQL's max_connections.
+            "pool_size": _pool_setting("CODZO_DB_POOL_SIZE", 12, minimum=1),
+            "max_overflow": _pool_setting("CODZO_DB_MAX_OVERFLOW", 12, minimum=0), "pool_pre_ping": True}
         if sqlite and ":memory:" in url:
             from sqlalchemy.pool import StaticPool
             kwargs["poolclass"] = StaticPool
