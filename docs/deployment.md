@@ -59,7 +59,22 @@ Compose builds separate backend, frontend and test images from `docker/backend.D
 
 For deployments using the host Nginx configuration in [`docker/host-nginx.conf`](../docker/host-nginx.conf), install it as `/etc/nginx/conf.d/talent-frontend.conf`. The deployment script copies the frontend image's built `/assets/` directory to `codzo/static/app/assets` after bringing up the frontend; this matches the config's host `root`. The frontend image also generates `.gz` sidecars for text assets, which `gzip_static` serves when the client accepts gzip. If the repository is checked out somewhere other than `/var/www/gitlab/walkwel/walkwel-codzo`, update the `root` in the host config to match.
 
-Raise host Nginx connection limits in `/etc/nginx/nginx.conf` (not in the `conf.d` vhost): set `worker_rlimit_nofile 16384;` in the main context and `worker_connections 4096;` inside the existing `events {}` block. Do not add a second `events` block. Ensure the Nginx service's OS file-descriptor limit is at least 16384, then validate with `nginx -t` and reload Nginx.
+Raise host Nginx connection limits in `/etc/nginx/nginx.conf` (not in the `conf.d` vhost). `worker_rlimit_nofile` must be at the top level, outside both `events {}` and `http {}`; `worker_connections` belongs inside the existing `events {}` block. For example:
+
+```nginx
+worker_processes auto;
+worker_rlimit_nofile 16384;
+
+events {
+    worker_connections 4096;
+}
+
+http {
+    # Keep the existing http configuration here.
+}
+```
+
+Merge those directives into the existing file; do not replace its `http` settings or add a second `events` block. Ensure the Nginx service's OS file-descriptor limit is at least 16384, then validate with `nginx -t` and reload Nginx.
 
 ### PostgreSQL in Docker
 
@@ -71,21 +86,29 @@ sh scripts/deploy-compose.sh
 
 Keep the frontend bound to loopback and point the host HTTPS reverse proxy at `127.0.0.1:8077`. Set `CODZO_PUBLIC_ORIGIN` to the public HTTPS origin and `CODZO_COOKIE_SECURE=true`.
 
-The default worker service runs four evaluation jobs concurrently, with sandbox parallelism five, for a faster synchronized submission drain. Check that the judge host has enough physical CPU and memory for the real compiler/language mix before using these values for a live assessment; lower `CODZO_WORKER_CONCURRENCY` or `CODZO_SANDBOX_PARALLELISM` in `.env` if it does not.
+The API defaults to four Uvicorn processes. The worker service runs four evaluation jobs concurrently, with sandbox parallelism six, and the sandbox is capped at 3.5 CPUs and 2 GiB of memory to leave host capacity for the API. These are deployment starting points, not guarantees; rehearse the real compiler/language mix and lower `CODZO_API_WORKERS`, `CODZO_WORKER_CONCURRENCY`, `CODZO_SANDBOX_PARALLELISM` or `CODZO_SANDBOX_CPUS` if the host becomes saturated.
 
 ```powershell
 docker compose up -d --scale worker=2
 ```
 
-`CODZO_WORKER_CONCURRENCY` defaults to `4`, and `CODZO_SANDBOX_PARALLELISM` defaults to `5`. Scaling to two worker containers gives eight concurrent jobs, all still competing for the same sandbox capacity; adding workers does not create additional sandbox CPUs. Independent judge hosts require one configured sandbox endpoint per worker deployment. Keep API/DB resources separate from untrusted code execution on production infrastructure.
+`CODZO_API_WORKERS` defaults to `4`, `CODZO_WORKER_CONCURRENCY` to `4`, `CODZO_SANDBOX_PARALLELISM` to `6`, and `CODZO_SANDBOX_CPUS` to `3.5`; Compose caps sandbox memory at 2 GiB. Scaling to two worker containers gives eight concurrent jobs, all still sharing the same sandbox capacity. Independent judge hosts require one configured sandbox endpoint per worker deployment. Keep API/DB resources separate from untrusted code execution on production infrastructure.
 
-The API remains a single Uvicorn process so its per-student in-memory rate limits retain their configured behavior. Its PostgreSQL pool allows up to 24 connections, as does each separate worker process; budget for these plus other database clients in the externally managed PostgreSQL `max_connections`. The frontend checks attempt status every 60 seconds, sends secure-window heartbeats every 30 seconds, and autosaves drafts after 12 seconds without typing. The Nginx frontend compresses text assets, caches `/assets/` files for one day, and leaves `index.html` revalidatable.
+Four API processes can each use up to 24 PostgreSQL connections; the worker process can use another 24. Budget at least 120 connections plus other database clients. The per-student rate limiter is process-local, so its aggregate limit can be up to four times looser with four API processes. The frontend checks attempt status every 60 seconds, sends secure-window heartbeats every 30 seconds, and autosaves drafts after 12 seconds without typing. The Nginx frontend compresses text assets, caches `/assets/` files for one day, and leaves `index.html` revalidatable.
+
+The PostgreSQL container is external to this Compose project; do not add a second database service here. Update the Compose configuration owned by the database deployment to allow the required connections and memory, for example:
+
+```yaml
+command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=256MB"]
+```
+
+Merge those options with any existing database command, confirm the host has enough memory, and restart PostgreSQL during a maintenance window. Four API pools plus the worker can reach roughly 120 connections before other clients.
 
 ## Production configuration and operating procedure
 
-Use dedicated Linux judge machines, HTTPS and `CODZO_COOKIE_SECURE=true`. Set `CODZO_PUBLIC_ORIGIN` to the public HTTPS origin; never allow arbitrary origins with credentials. Configure a reverse proxy with a bounded request size, request-rate limits, access logging and forwarding rules. The container trusts forwarded headers from loopback only; if your proxy runs in another container, configure Uvicorn's trusted proxy addresses explicitly and keep the API inaccessible to untrusted direct clients. Do not broadly trust forwarded headers on a public port.
+Use dedicated Linux judge machines, HTTPS and `CODZO_COOKIE_SECURE=true`. Set `CODZO_PUBLIC_ORIGIN` to the public HTTPS origin; never allow arbitrary origins with credentials. The host Nginx config overwrites `X-Forwarded-For` with the actual client address before proxying; the frontend container passes that sanitized value through to Uvicorn. Uvicorn trusts forwarded headers from any peer because the API port is not published. This is safe only while every container on the API's Docker networks is trusted; the API shares networks with the privileged sandbox and worker, so do not attach untrusted containers to them or publish port 8000.
 
-Use PostgreSQL, separate web and worker processes, persistent disks and monitored free space. Start a single API process for bootstrap/schema initialization before scaling processes. Schema versions 2 and 3 are additive migrations (written submissions; rounds, aptitude, proctoring and grading diagnostics); back up and stop all old API/worker processes before deploying them. Existing assessments remain code-only. There is no rolling-upgrade guarantee; subsequent incompatible changes require a reviewed migration and backup.
+Use PostgreSQL, separate web and worker processes, persistent disks and monitored free space. Schema versions 2 and 3 are additive migrations (written submissions; rounds, aptitude, proctoring and grading diagnostics); back up and stop all old API/worker processes before deploying them. Existing assessments remain code-only. There is no rolling-upgrade guarantee; subsequent incompatible changes require a reviewed migration and backup.
 
 Proctored rounds need HTTPS: browsers allow the camera, screen capture and the Keyboard Lock API (which keeps Escape inside the secure window) only on secure origins. Plain HTTP works only on `localhost`, so a campus deployment reached over a LAN address must still use HTTPS. Keep the worker service running throughout a drive; besides evaluation it runs the attempt supervisor that enforces secure-window countdowns, violation limits and lost connections. Allow request bodies of at least 8 MB on the aptitude import endpoints; all other requests stay under 1 MB. Snapshot storage grows with candidates × duration ÷ snapshot interval (each image is at most 250 KB), so size the media volume; background compression (below) reduces it. During or after a drive, delete finished candidates' snapshots from the live monitor (one candidate from their Snapshots tab, or everyone finished at once with **Clean up snapshots**), and delete an assessment's snapshots when your retention period ends. The camera is **Optional** by default: candidates may start without one. With **Required**, an administrator can let candidates continue without one from the live monitor, one at a time or in bulk.
 
