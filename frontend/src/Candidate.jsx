@@ -138,7 +138,7 @@ export default function Candidate({ logout }) {
   }, []);
   useEffect(() => {
     refresh();
-    const id = setInterval(refresh, 15000);
+    const id = setInterval(refresh, 60_000);
     return () => clearInterval(id);
   }, [refresh]);
   useEffect(() => {

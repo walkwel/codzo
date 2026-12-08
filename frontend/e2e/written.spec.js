@@ -330,6 +330,7 @@ test("written approaches preserve code, wait for finish, receive strict protocol
               )
             ).json()
           ).code,
+        { timeout: 20_000 },
       )
       .toBe(approach);
     await candidate.reload();

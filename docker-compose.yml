@@ -38,7 +38,7 @@ services:
     privileged: true
     shm_size: 1gb
     command:
-      - -parallelism=${CODZO_SANDBOX_PARALLELISM:-4}
+      - -parallelism=${CODZO_SANDBOX_PARALLELISM:-5}
       - -file-timeout=30m
       - -src-prefix=/problems
       - -auth-token=${CODZO_SANDBOX_TOKEN:?Set CODZO_SANDBOX_TOKEN in .env}
@@ -101,7 +101,7 @@ services:
     environment:
       <<: *platform-environment
       CODZO_WORKER_ENABLED: 'false'
-      CODZO_WORKER_CONCURRENCY: ${CODZO_WORKER_CONCURRENCY:-2}
+      CODZO_WORKER_CONCURRENCY: ${CODZO_WORKER_CONCURRENCY:-4}
     volumes:
       - ./problems:/app/problems:ro
     networks: [codzo-net, judge, grading, common-backend]

@@ -1091,7 +1091,7 @@ const WrittenDesk = forwardRef(function WrittenDesk(
     setSaveStatus("unsaved");
     const id = setTimeout(() => {
       if (online) saveNow().catch(() => {});
-    }, 1000);
+    }, 12_000);
     return () => clearTimeout(id);
   }, [text, online, saveNow]);
   useEffect(() => {
@@ -1461,7 +1461,7 @@ const CodeDesk = forwardRef(function CodeDesk(
     setSaveStatus("unsaved");
     const id = setTimeout(() => {
       if (online) saveNow().catch(() => {});
-    }, 1000);
+    }, 12_000);
     return () => clearTimeout(id);
   }, [code, saveNow, online]);
   useEffect(() => {

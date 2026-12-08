@@ -5,7 +5,7 @@
 import { useEffect, useState } from "react";
 import { api, uploadSnapshot } from "./api";
 
-const HEARTBEAT_MS = 10_000;
+const HEARTBEAT_MS = 30_000;
 const BLUR_DEBOUNCE_MS = 1_000;
 const BREAKING = new Set([
   "fullscreen_exit",

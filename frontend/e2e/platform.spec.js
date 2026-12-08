@@ -196,7 +196,7 @@ test('administrator authoring, real candidate evaluation, recovery and reporting
     await expect.poll(async () => {
       const saved = await (await candidate.request.get('/api/platform/candidate/problems/two-sum/draft?language=python')).json();
       return saved.code;
-    }).toBe(acceptedPython);
+    }, { timeout: 20_000 }).toBe(acceptedPython);
     await candidate.reload();
     await expect(candidate.getByRole('textbox', { name: 'Python solution editor' })).toBeVisible();
     const resumedAttempt = await (await candidate.request.get('/api/platform/candidate/attempt')).json();
