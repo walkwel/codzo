@@ -38,7 +38,7 @@ services:
     privileged: true
     shm_size: 1gb
     cpus: ${CODZO_SANDBOX_CPUS:-3.5}
-    mem_limit: 2g
+    mem_limit: 4g
     command:
       - -parallelism=${CODZO_SANDBOX_PARALLELISM:-6}
       - -file-timeout=30m
