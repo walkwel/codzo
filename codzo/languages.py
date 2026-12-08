@@ -29,7 +29,10 @@ class Language:
 
 
 # Keep the C++ flags in sync with the precompiled-header step in sandbox/Dockerfile.
-CPP_FLAGS = ("-O2", "-std=gnu++20", "-pipe", "-DONLINE_JUDGE")
+# -Werror=return-type: a function that can end without returning a value is a compile
+# error (as in Java). Left as a warning, -O2 treats that end as unreachable and the program
+# runs on into the driver's code, which then reports a judge error instead of the mistake.
+CPP_FLAGS = ("-O2", "-std=gnu++20", "-pipe", "-DONLINE_JUDGE", "-Werror=return-type")
 
 LANGUAGES: dict[str, Language] = {
     lang.id: lang

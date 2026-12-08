@@ -24,7 +24,7 @@ RUN mkdir -p /usr/share/man/man1 \
 # falls back to the plain header, so this is purely a compile-time speed-up.
 RUN set -eux; \
     hdr="$(find /usr/include -path '*/bits/stdc++.h' | head -n1)"; \
-    g++ -O2 -std=gnu++20 -pipe -DONLINE_JUDGE -x c++-header "$hdr" -o "$hdr.gch"
+    g++ -O2 -std=gnu++20 -pipe -DONLINE_JUDGE -Werror=return-type -x c++-header "$hdr" -o "$hdr.gch"
 
 COPY --from=gojudge /opt/go-judge /opt/go-judge
 COPY mount.yaml /opt/mount.yaml
