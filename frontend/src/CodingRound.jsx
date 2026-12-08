@@ -116,35 +116,6 @@ const preferredEditor = (attemptId, problemId, fallback) => {
 
 // The coding-round tour opens once per attempt (and again from Help). Without
 // browser storage it still opens only once per page load.
-// Drafts save after a pause in typing, or every 25 s of continuous typing; in the last
-// 30 s of the round they save a second after each change, as before. Every change is
-// also kept in this browser at once, and Run, Submit and switching save first.
-const AUTOSAVE_IDLE_MS = 4_000;
-const AUTOSAVE_MAX_WAIT_MS = 25_000;
-const AUTOSAVE_CLOSING_MS = 1_000;
-const AUTOSAVE_CLOSING_SECONDS = 30;
-
-function useAutosave({ value, saved, saveNow, online, closing, setSaveStatus }) {
-  const dirtySince = useRef(null);
-  useEffect(() => {
-    if (value === saved.current) {
-      dirtySince.current = null;
-      return;
-    }
-    setSaveStatus("unsaved");
-    dirtySince.current ??= Date.now();
-    const delay = closing
-      ? AUTOSAVE_CLOSING_MS
-      : Math.min(AUTOSAVE_IDLE_MS, Math.max(0, dirtySince.current + AUTOSAVE_MAX_WAIT_MS - Date.now()));
-    const id = setTimeout(() => {
-      if (!online) return;
-      dirtySince.current = null;
-      saveNow().catch(() => {});
-    }, delay);
-    return () => clearTimeout(id);
-  }, [value, saveNow, online, closing]);
-}
-
 const toursShown = new Set();
 const tourKey = (attemptId) => `walkwel-coding-tour:${attemptId}`;
 const tourSeen = (attemptId) => {
@@ -277,15 +248,7 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
   const cameraOn = ["required", "optional"].includes(attempt.proctoring?.camera);
   const cameraOptional = attempt.proctoring?.camera === "optional";
   const writable = attempt.status === "in_progress" && remaining > 0;
-  const closing = writable && remaining <= AUTOSAVE_CLOSING_SECONDS;
   const roundIndex = flow ? flow.rounds.findIndex((r) => r.key === "coding") : -1;
-  useEffect(() => {
-    // The round ends on the server's clock: load what follows (the next round or the
-    // completion page) shortly after, spread so candidates do not all reload at once.
-    if (!flow || remaining > 0) return;
-    const id = setTimeout(refresh, 2_500 + Math.random() * 3_000);
-    return () => clearTimeout(id);
-  }, [Boolean(flow), remaining <= 0, refresh]);
   const switchProblem = async (id) => {
     if (id === selected || submissionBusy) return;
     try {
@@ -843,7 +806,6 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
                     problem={problem}
                     attempt={attempt}
                     writable={writable}
-                    closing={closing}
                     refresh={refresh}
                     online={online}
                     onSubmissionBusy={setSubmissionBusy}
@@ -857,7 +819,6 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
                     onLanguage={switchLanguage}
                     attempt={attempt}
                     writable={writable}
-                    closing={closing}
                     refresh={refresh}
                     online={online}
                     onSubmissionBusy={setSubmissionBusy}
@@ -1022,7 +983,7 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
 }
 
 const WrittenDesk = forwardRef(function WrittenDesk(
-  { problem, attempt, writable, closing, refresh, online, onSubmissionBusy },
+  { problem, attempt, writable, refresh, online, onSubmissionBusy },
   ref,
 ) {
   const draft = attempt.drafts.find(
@@ -1125,7 +1086,14 @@ const WrittenDesk = forwardRef(function WrittenDesk(
       mounted.current = false;
     };
   }, [requestKey, problem.id]);
-  useAutosave({ value: text, saved: lastSaved, saveNow, online, closing, setSaveStatus });
+  useEffect(() => {
+    if (text === lastSaved.current) return;
+    setSaveStatus("unsaved");
+    const id = setTimeout(() => {
+      if (online) saveNow().catch(() => {});
+    }, 12_000);
+    return () => clearTimeout(id);
+  }, [text, online, saveNow]);
   useEffect(() => {
     const warn = (event) => {
       if (textRef.current !== lastSaved.current || sendingRef.current) {
@@ -1403,7 +1371,6 @@ const CodeDesk = forwardRef(function CodeDesk(
     onLanguage,
     attempt,
     writable,
-    closing,
     refresh,
     online,
     onSubmissionBusy,
@@ -1489,7 +1456,14 @@ const CodeDesk = forwardRef(function CodeDesk(
       mounted.current = false;
     };
   }, []);
-  useAutosave({ value: code, saved: lastSaved, saveNow, online, closing, setSaveStatus });
+  useEffect(() => {
+    if (code === lastSaved.current) return;
+    setSaveStatus("unsaved");
+    const id = setTimeout(() => {
+      if (online) saveNow().catch(() => {});
+    }, 12_000);
+    return () => clearTimeout(id);
+  }, [code, saveNow, online]);
   useEffect(() => {
     const handler = (e) => {
       if (codeRef.current !== lastSaved.current) {

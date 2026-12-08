@@ -115,24 +115,16 @@ const FINISH_COPY = {
   closed: "This assessment has been closed by the placement team.",
 };
 
-// How often the attempt reloads: every 15 s, or once a minute while a secure window
-// (whose heartbeat reports changes) is running.
-const ATTEMPT_RELOAD_MS = 15_000;
-const ATTEMPT_RELOAD_SECURE_MS = 58_000;
-
 export default function Candidate({ logout }) {
   const [attempt, setAttempt] = useState(null),
     [error, setError] = useState(""),
     [now, setNow] = useState(Date.now());
   const offset = useRef(0);
-  const loadedAt = useRef(0);
   const view = useSecure();
   const refresh = useCallback(async () => {
     try {
-      loadedAt.current = Date.now();
       const a = await api("/candidate/attempt");
       offset.current = millis(a.server_time) - Date.now();
-      secure.noteAttempt(a);
       setAttempt(a);
       setError("");
       return a;
@@ -142,17 +134,11 @@ export default function Candidate({ logout }) {
   }, []);
   const update = useCallback((a) => {
     if (a?.server_time) offset.current = millis(a.server_time) - Date.now();
-    loadedAt.current = Date.now();
-    secure.noteAttempt(a);
     setAttempt(a);
   }, []);
   useEffect(() => {
     refresh();
-    // A running secure window's heartbeat reloads the attempt as soon as the server's
-    // view of it changes, so a slow periodic reload is enough as a safety net.
-    const id = setInterval(() => {
-      if (!(secure.active && secure.reportsChanges) || Date.now() - loadedAt.current >= ATTEMPT_RELOAD_SECURE_MS) refresh();
-    }, ATTEMPT_RELOAD_MS);
+    const id = setInterval(refresh, 60_000);
     return () => clearInterval(id);
   }, [refresh]);
   useEffect(() => {

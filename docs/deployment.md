@@ -65,13 +65,15 @@ sh scripts/deploy-compose.sh
 
 Keep the frontend bound to loopback and point the host HTTPS reverse proxy at `127.0.0.1:8077`. Set `CODZO_PUBLIC_ORIGIN` to the public HTTPS origin and `CODZO_COOKIE_SECURE=true`.
 
-Scale workers only after measuring load:
+The default worker service runs four evaluation jobs concurrently, with sandbox parallelism five, for a faster synchronized submission drain. Check that the judge host has enough physical CPU and memory for the real compiler/language mix before using these values for a live assessment; lower `CODZO_WORKER_CONCURRENCY` or `CODZO_SANDBOX_PARALLELISM` in `.env` if it does not.
 
 ```powershell
 docker compose up -d --scale worker=2
 ```
 
-Every worker still competes for the same sandbox capacity in this Compose setup. Adding workers does not create additional sandbox CPUs. Independent judge hosts require one configured sandbox endpoint per worker deployment. Keep API/DB resources separate from untrusted code execution on production infrastructure.
+`CODZO_WORKER_CONCURRENCY` defaults to `4`, and `CODZO_SANDBOX_PARALLELISM` defaults to `5`. Scaling to two worker containers gives eight concurrent jobs, all still competing for the same sandbox capacity; adding workers does not create additional sandbox CPUs. Independent judge hosts require one configured sandbox endpoint per worker deployment. Keep API/DB resources separate from untrusted code execution on production infrastructure.
+
+The API runs `CODZO_API_WORKERS` Uvicorn processes (default 4). The in-memory rate limits apply per process, while joins, logins and pending submissions are enforced in the database. Each API process uses up to `CODZO_API_DB_POOL_SIZE` + `CODZO_API_DB_MAX_OVERFLOW` PostgreSQL connections (default 8 + 8) and the worker up to 24, so the defaults need 4 × 16 + 24 = 88; budget for these plus other database clients in the externally managed PostgreSQL `max_connections` (150 leaves room). The frontend checks attempt status every 60 seconds, sends secure-window heartbeats every 30 seconds, and autosaves drafts after 12 seconds without typing. The Nginx frontend compresses text assets, caches `/assets/` files for one day, and leaves `index.html` revalidatable.
 
 ## Production configuration and operating procedure
 
