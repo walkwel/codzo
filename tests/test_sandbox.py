@@ -51,6 +51,8 @@ def test_two_sum_accepted_in_every_language(lang):
         ("two-sum", "time_limit.cpp", Verdict.TIME_LIMIT_EXCEEDED),
         ("two-sum", "runtime_error.c", Verdict.RUNTIME_ERROR),
         ("two-sum", "compile_error.java", Verdict.COMPILATION_ERROR),
+        # A C++ function without a return value: a compile error, not a judge error.
+        ("binary-tree-level-order-traversal", "compile_error.cpp", Verdict.COMPILATION_ERROR),
         ("top-k-frequent-elements", "memory_limit.java", Verdict.MEMORY_LIMIT_EXCEEDED),
     ],
 )
