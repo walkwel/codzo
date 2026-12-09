@@ -11,7 +11,7 @@ import logging
 import os
 import secrets
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -21,7 +21,7 @@ from sqlalchemy import delete, func, or_, select, text
 from . import attempts as lifecycle
 from .database import (Assessment, CameraExemption, Candidate, CandidateMessage, IntegrityEvent, Presence, ProctorMedia, ResumeRequest,
                        now)
-from .security import require_admin, require_candidate
+from .security import client_ip, require_admin, require_candidate
 
 router = APIRouter(prefix="/api/platform")
 logger = logging.getLogger(__name__)
@@ -107,6 +107,13 @@ class HeartbeatBody(StrictModel):
     question: str | None = Field(default=None, max_length=64)
     answered: int | None = Field(default=None, ge=0, le=1000)
     online: bool = True
+    # Aptitude question timer totals not yet sent with an answer save. Read leniently by
+    # aptitude.parse_times: a malformed report is dropped and never fails the heartbeat.
+    times: Any = None
+
+
+class RoundActionBody(StrictModel):
+    times: Any = None  # the same totals, sent once more when the aptitude round is submitted
 
 
 class SignalBody(StrictModel):
@@ -196,21 +203,39 @@ def _begin(request, db):
 
 
 def _client_host(request) -> str:
-    return (request.client.host if request.client else "")[:64]
+    return client_ip(request)
+
+
+MAX_IPS = 20
+
+
+def ip_history(candidate: Candidate, presence: Presence | None) -> list[str]:
+    """Every distinct address of the attempt, oldest first: sign-in, Start, then the secure window."""
+    seen: list[str] = []
+    consent = (candidate.attempt_state or {}).get("consent") or {}
+    for ip in [candidate.join_ip, consent.get("ip"), *((presence.ips or []) if presence else []), presence.ip if presence else None]:
+        if ip and ip not in seen:
+            seen.append(ip)
+    return seen
 
 
 def _touch_presence(db, request, c: Candidate, client_id: str, state: dict | None = None) -> Presence:
     presence = db.get(Presence, c.id)
     timestamp = now()
+    ip = _client_host(request)
     if not presence:
         presence = Presence(candidate_id=c.id, assessment_id=c.assessment_id, last_seen=timestamp, client_id=client_id or "",
-                            state={}, ip=_client_host(request), user_agent=(request.headers.get("user-agent") or "")[:300])
+                            state={}, ip=ip, ips=[ip] if ip else [], user_agent=(request.headers.get("user-agent") or "")[:300])
         db.add(presence)
     presence.last_seen = timestamp
     presence.updated_at = timestamp
     if client_id:
         presence.client_id = client_id
-    presence.ip = _client_host(request)
+    seen = list(presence.ips or [])
+    if ip and ip not in seen:
+        # A new address joins the list (the row is written on every report anyway).
+        presence.ips = seen + [ip] if len(seen) < MAX_IPS else seen[:-1] + [ip]
+    presence.ip = ip
     presence.user_agent = (request.headers.get("user-agent") or "")[:300]
     if state is not None:
         presence.state = {**(presence.state or {}), **state, "at": timestamp}
@@ -370,13 +395,16 @@ def camera_check(request: Request, body: CameraCheckBody, candidate_id=Depends(r
 
 @router.post("/candidate/rounds/{key}/{action}")
 def round_action(request: Request, key: Literal["aptitude", "coding"], action: Literal["submit", "begin"],
-                 candidate_id=Depends(require_candidate)):
+                 body: RoundActionBody | None = None, candidate_id=Depends(require_candidate)):
     from .router import attempt_dict, candidate_status
     with request.app.state.platform.sessions.begin() as db:
         _begin(request, db)
         c, a, configured = _context(request, db, candidate_id)
         if not c.attempt_state or candidate_status(c, a) != "in_progress":
             raise HTTPException(409, "This assessment attempt is not in progress")
+        if key == "aptitude" and action == "submit" and body is not None and body.times is not None:
+            from .aptitude import parse_times, record_times
+            record_times(db, c, parse_times(body.times), now())  # while the round is still open
         try:
             if action == "submit":
                 done = lifecycle.submit_round(c, a, key)
@@ -416,6 +444,9 @@ def heartbeat(request: Request, body: HeartbeatBody, candidate_id=Depends(requir
                 presence.state = {**(presence.state or {}), "duplicate_reported": timestamp}
         state = {**body.secure.model_dump(), "round": body.round, "question": body.question, "answered": body.answered}
         presence = _touch_presence(db, request, c, body.client_id, state)
+        if body.times is not None:
+            from .aptitude import parse_times, record_times
+            record_times(db, c, parse_times(body.times), timestamp)
         status = candidate_status(c, a)
         policy = lifecycle.candidate_policy(c, a)
         if status == "in_progress" and c.attempt_state:

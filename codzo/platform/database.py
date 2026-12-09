@@ -91,6 +91,11 @@ class Candidate(Base):
     # Version 3. ``attempt_state`` is NULL for attempts that use the original flow.
     joined_at: Mapped[float | None] = mapped_column(Float, nullable=True)
     attempt_state: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # The address the candidate signed in from; empty for attempts that predate it.
+    join_ip: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    # Original flow only: time the attempt spent finished before a reopen, so the time
+    # used leaves it out (multi-round attempts keep this per round in ``attempt_state``).
+    paused_seconds: Mapped[float] = mapped_column(Float, default=0, server_default="0")
 
 
 class LoginSession(Base):
@@ -203,6 +208,12 @@ class AptitudeAnswer(Base):
     answered_at: Mapped[float | None] = mapped_column(Float, nullable=True)
     changes: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[float] = mapped_column(Float, default=now)
+    # Reported by the candidate's browser as running totals (the larger value is kept): seconds
+    # the question was on screen, seconds spent outside the exam window while it was open, and
+    # how many times it was opened. They never affect the answer or the score.
+    seconds_on: Mapped[float] = mapped_column(Float, default=0, server_default="0")
+    seconds_away: Mapped[float] = mapped_column(Float, default=0, server_default="0")
+    visits: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class Presence(Base):
@@ -214,6 +225,8 @@ class Presence(Base):
     client_id: Mapped[str] = mapped_column(String(64), default="")
     state: Mapped[dict] = mapped_column(JSON, default=dict)
     ip: Mapped[str] = mapped_column(String(64), default="")
+    # Every distinct address seen during the attempt, oldest first (``ip`` is the latest).
+    ips: Mapped[list] = mapped_column(JSON, default=list)
     user_agent: Mapped[str] = mapped_column(String(300), default="")
     live_until: Mapped[float | None] = mapped_column(Float, nullable=True)
     updated_at: Mapped[float] = mapped_column(Float, default=now)
@@ -528,7 +541,14 @@ class Database:
                                          "invitation_message": "JSON NOT NULL DEFAULT '{}'"},
                 # Candidate contact details: additive and defaulted, so older releases simply ignore them.
                 "platform_candidates": {"joined_at": "FLOAT", "attempt_state": "JSON",
-                                        "phone": "VARCHAR(32) NOT NULL DEFAULT ''", "email": "VARCHAR(254) NOT NULL DEFAULT ''"},
+                                        "phone": "VARCHAR(32) NOT NULL DEFAULT ''", "email": "VARCHAR(254) NOT NULL DEFAULT ''",
+                                        # Sign-in address and paused time (additive; older releases ignore them).
+                                        "join_ip": "VARCHAR(64) NOT NULL DEFAULT ''", "paused_seconds": "FLOAT NOT NULL DEFAULT 0"},
+                # Time per aptitude question, reported by the browser (never used for scoring).
+                "platform_aptitude_answers": {"seconds_on": "FLOAT NOT NULL DEFAULT 0", "seconds_away": "FLOAT NOT NULL DEFAULT 0",
+                                              "visits": "INTEGER NOT NULL DEFAULT 0"},
+                # Every address seen during an attempt.
+                "platform_presence": {"ips": "JSON NOT NULL DEFAULT '[]'"},
                 "platform_submissions": {"diagnostic": "TEXT"},
                 "platform_events": {"severity": "VARCHAR(10) NOT NULL DEFAULT 'info'", "round": "VARCHAR(16)"},
                 # Background snapshot compression (nullable: older releases simply ignore them).

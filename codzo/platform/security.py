@@ -171,6 +171,12 @@ def set_session(request: Request, response: Response, role: str, subject: str, c
     response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=os.getenv("CODZO_COOKIE_SECURE", "false").lower() in {"1", "true", "yes"}, max_age=hours * 3600, path="/")
 
 
+def client_ip(request: Request) -> str:
+    """The address a request came from. Behind a proxy this is the address uvicorn takes from
+    X-Forwarded-For, trusting only the proxies listed in --forwarded-allow-ips (docker-compose.yml)."""
+    return (request.client.host if request.client else "")[:64]
+
+
 def throttle(request: Request, scope: str, limit: int = 30, seconds: int = 60):
     """Database-backed windows remain effective across API replicas."""
     host = request.client.host if request.client else "unknown"

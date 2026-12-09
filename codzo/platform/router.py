@@ -29,8 +29,8 @@ from .database import (Admin, AptitudeAnswer, AptitudeQuestion, AptitudeSnapshot
                        CandidateMessage, Draft, ImportedProblem, IntegrityEvent, Invitation, LoginSession, OutboundEmail, Presence,
                        ProblemEdit, ProblemSnapshot, ProblemState, ProctorMedia, ResponseChoice, ResumeRequest, Submission, now)
 from .invite_csv import normal_email
-from .security import (COOKIE, hash_password, identity, require_admin, require_candidate, require_safe_exam_browser, set_session,
-                       throttle, verify_password)
+from .security import (COOKIE, client_ip, hash_password, identity, require_admin, require_candidate, require_safe_exam_browser,
+                       set_session, throttle, verify_password)
 
 router = APIRouter(prefix="/api/platform")
 
@@ -716,7 +716,9 @@ def attempt_dict(request, db, candidate, assessment):
         summary.update(written_pending=0, written_failed=0, written_review_pending=0)
     value = {"id": candidate.id, "candidate": {"id": candidate.id, "name": candidate.name, "roll_number": candidate.roll_number, "course": candidate.course},
              "assessment": {"id": assessment.id, "title": assessment.title, "description": assessment.description, "instructions": assessment.instructions,
-                            "duration_minutes": assessment.duration_minutes, "allow_written": assessment.allow_written and coding_enabled(assessment)},
+                            "duration_minutes": assessment.duration_minutes, "allow_written": assessment.allow_written and coding_enabled(assessment),
+                            # Only ahead after a reopen scheduled for later: the ready page waits for it.
+                            "starts_at": assessment.starts_at},
              "set": {"name": test_set["name"], "problems": problems, "problem_count": len(test_set["problems"]) if coding_enabled(assessment) else 0},
              "status": status, "started_at": candidate.started_at, "deadline": candidate.deadline, "server_time": now(),
              "score": score, "max_score": maximum, "answer_modes": modes, **summary,
@@ -923,10 +925,13 @@ def assessment_update(request: Request, assessment_id: str, body: AssessmentBody
 
 
 class ReopenAssessmentBody(StrictModel):
+    # When it opens again: a later time schedules the reopen (nobody starts before it); a
+    # time already past opens it now. Omitted: keep the current opening time.
+    starts_at: float | None = Field(default=None, allow_inf_nan=False)
     # A new closing time; needed when the current one has passed. Omitted: keep the current one.
     ends_at: float | None = Field(default=None, allow_inf_nan=False)
 
-    @field_validator("ends_at", mode="before")
+    @field_validator("starts_at", "ends_at", mode="before")
     @classmethod
     def parse_date(cls, value):
         if isinstance(value, str) and value:
@@ -959,11 +964,17 @@ def assessment_reopen(request: Request, assessment_id: str, body: ReopenAssessme
         if body.ends_at is not None:
             if body.ends_at <= timestamp:
                 raise HTTPException(422, "Choose a closing time in the future")
-            if a.starts_at and body.ends_at <= a.starts_at:
-                raise HTTPException(422, "Closing time must be after opening time")
-            a.ends_at = body.ends_at
         elif a.ends_at and a.ends_at <= timestamp:
             raise HTTPException(422, "The closing time of this assessment has passed. Choose a new closing time to reopen it.")
+        if body.starts_at is not None and body.starts_at > timestamp and not lifecycle.uses_rounds(a):
+            # Its attempts have no ready page: one interrupted by the close would carry on at once.
+            raise HTTPException(422, "This classic single-round assessment can only reopen now, because students who were in the "
+                                     "middle of the test continue straight away. Leave the opening time empty.")
+        starts_at = a.starts_at if body.starts_at is None else body.starts_at
+        ends_at = a.ends_at if body.ends_at is None else body.ends_at
+        if starts_at and ends_at and ends_at <= starts_at:
+            raise HTTPException(422, "Closing time must be after opening time")
+        a.starts_at, a.ends_at = starts_at, ends_at
         closed_at = db.scalar(select(func.max(Audit.created_at)).where(Audit.subject_id == a.id, Audit.action == "assessment.close")) or timestamp
         a.status = "published"
         a.revision += 1
@@ -976,8 +987,10 @@ def assessment_reopen(request: Request, assessment_id: str, body: ReopenAssessme
                     presence.last_seen = timestamp
                 lifecycle.record_event(db, c.id, "attempt_reopened",
                                        "The assessment was reopened: continuing with the time left when it was closed", severity="info")
+        utc = lambda moment: f"{datetime.fromtimestamp(moment, timezone.utc):%Y-%m-%d %H:%M} UTC"  # noqa: E731
         audit(db, actor, "assessment.reopen", a.id, f"{resumed} interrupted attempt{'s' if resumed != 1 else ''} resumed"
-                                                    + (f"; closing time {datetime.fromtimestamp(a.ends_at, timezone.utc):%Y-%m-%d %H:%M} UTC" if body.ends_at else ""))
+                                                    + (f"; opening time {utc(a.starts_at)}" if body.starts_at is not None else "")
+                                                    + (f"; closing time {utc(a.ends_at)}" if body.ends_at else ""))
         return {**assessment_dict(db, a), "resumed": resumed}
 
 
@@ -1319,8 +1332,8 @@ def _join(request: Request, response: Response, body: Join, database, pin_hash: 
                     raise email_refusal(409, "This email address has already joined this assessment with another roll number. "
                                              "Sign in with that roll number to continue, or contact your placement coordinator.")
             timestamp = now()
-            if a.starts_at and timestamp < a.starts_at:
-                raise HTTPException(409, "This assessment has not opened yet")
+            if lifecycle.not_open_yet(a, timestamp):
+                raise HTTPException(409, lifecycle.opens_message(a))
             if a.ends_at and timestamp >= a.ends_at:
                 raise HTTPException(409, "This assessment has closed")
             counts = dict(db.execute(select(Candidate.set_name, func.count()).where(Candidate.assessment_id == a.id).group_by(Candidate.set_name)).all())
@@ -1330,11 +1343,13 @@ def _join(request: Request, response: Response, body: Join, database, pin_hash: 
                 # Joining allocates the set; the timers start from the ready page.
                 c = Candidate(assessment_id=a.id, roll_number=roll, name=body.name, course=body.course, phone=body.phone, email=body.email,
                               pin_hash=pin_hash, set_name=secrets.choice(options), started_at=timestamp, joined_at=timestamp,
-                              deadline=lifecycle.placeholder_deadline(a, timestamp), attempt_state=lifecycle.new_state(a))
+                              deadline=lifecycle.placeholder_deadline(a, timestamp), attempt_state=lifecycle.new_state(a),
+                              join_ip=client_ip(request))
             else:
                 deadline = min(timestamp + a.duration_minutes * 60, a.ends_at or float("inf"))
                 c = Candidate(assessment_id=a.id, roll_number=roll, name=body.name, course=body.course, phone=body.phone, email=body.email,
-                              pin_hash=pin_hash, set_name=secrets.choice(options), started_at=timestamp, deadline=deadline, joined_at=timestamp)
+                              pin_hash=pin_hash, set_name=secrets.choice(options), started_at=timestamp, deadline=deadline, joined_at=timestamp,
+                              join_ip=client_ip(request))
             db.add(c)
             db.flush()
             if invitation is not None and not invitation.candidate_id:
@@ -1354,7 +1369,7 @@ def _join(request: Request, response: Response, body: Join, database, pin_hash: 
                                                                                 LoginSession.expires_at > now()))
             if others and candidate_status(c, a) in {"in_progress", "ready"}:
                 lifecycle.record_event(db, c.id, "new_device_login",
-                                       f"Signed in again from {request.client.host if request.client else 'unknown'}; the previous session was ended",
+                                       f"Signed in again from {client_ip(request) or 'unknown'}; the previous session was ended",
                                        severity="medium")
         payload = attempt_dict(request, db, c, a)
         candidate_id = c.id
@@ -1614,8 +1629,9 @@ def candidate_report(request: Request, candidate_id: str, actor=Depends(require_
         from .aptitude import candidate_review
         rows = db.scalars(select(Submission).where(Submission.candidate_id == c.id).order_by(Submission.created_at.desc()).limit(500)).all()
         drafts = db.scalars(select(Draft).where(Draft.candidate_id == c.id)).all()
+        from .proctoring import ip_history
         return {"candidate": report, "assessment": assessment_dict(db, a), "flow": lifecycle.state_view(c, a),
-                "aptitude": candidate_review(db, c, a),
+                "aptitude": candidate_review(db, c, a), "ip_addresses": ip_history(c, db.get(Presence, c.id)),
                 "problems": [{**a.snapshots.get(entry["problem_id"], {}).get("detail", {"id": entry["problem_id"], "title": entry["problem_id"]}),
                               "points": entry["points"], "written_guidance": entry.get("written_guidance", "")} for entry in coding_entries(a, c)],
                 "submissions": [submission_dict(row, include_code=True, selected=report["answer_modes"].get(row.problem_id, {}).get("submission_id") == row.id) for row in rows],
@@ -1625,30 +1641,127 @@ def candidate_report(request: Request, candidate_id: str, actor=Depends(require_
                            for e in db.scalars(select(IntegrityEvent).where(IntegrityEvent.candidate_id == c.id).order_by(IntegrityEvent.created_at))]}
 
 
+def csv_safe(value):
+    """Spreadsheet formula injection protection for user-controlled text."""
+    return "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")) else value
+
+
+DETAILED_FIELDS = ["roll_number", "name", "course", "phone", "email", "assessment_title", "set_name", "status", "finish_reason", "score",
+                   "max_score", "percentage", "aptitude_score", "aptitude_max", "aptitude_correct", "aptitude_wrong", "aptitude_answered",
+                   "aptitude_questions", "coding_score", "coding_max", "code_score", "written_score", "answer_mode", "grade_status",
+                   "score_provisional", "code_pending", "code_failed", "written_pending", "written_failed", "written_review_pending",
+                   "violations", "high_severity_events", "integrity_events", "review_decision", "review_note",
+                   # Appended (earlier columns keep their places): timing and addresses, see download_extras.
+                   "aptitude_avg_seconds", "technical_avg_seconds", "aptitude_away_seconds", "aptitude_flagged_questions",
+                   "coding_minutes", "ip_addresses"]
+# The results download: (header, key) in order. Marks columns get "(out of N)" when every row has the same maximum.
+RESULT_COLUMNS = [("Name", "name"), ("Roll number", "roll_number"), ("Email", "email"), ("Aptitude marks", "aptitude"),
+                  ("Technical aptitude marks", "technical"), ("Aptitude + technical total", "aptitude_total"),
+                  ("Coding marks", "coding"), ("Total marks", "total"),
+                  ("Avg seconds per aptitude question", "aptitude_seconds"), ("Avg seconds per technical question", "technical_seconds"),
+                  ("Coding time (minutes)", "coding_minutes"), ("IP address", "ip")]
+
+
+def marks_text(value: float) -> str:
+    """20 rather than 20.0; at most two decimals."""
+    value = round(float(value), 2)
+    return str(int(value)) if value == int(value) else f"{value:.2f}".rstrip("0")
+
+
+def ip_text(ips: list[str]) -> str:
+    shown = " → ".join(ips[:5])
+    return shown + (f" (+{len(ips) - 5} more)" if len(ips) > 5 else "")
+
+
+def download_extras(db, candidates: list[Candidate], assessments: dict[str, Assessment], snapshots: dict[str, dict]) -> dict[str, dict]:
+    """Per candidate, the time and address columns of both downloads. Blank (None) where there
+    is nothing to show: no such round, never started, or an attempt from before time was recorded."""
+    from .aptitude import time_summaries
+    from .proctoring import ip_history
+    timestamp = now()
+    times = time_summaries(db, candidates, assessments, snapshots)
+    presence: dict[str, Presence] = {}
+    ids = [c.id for c in candidates]
+    for start in range(0, len(ids), 500):
+        for row in db.scalars(select(Presence).where(Presence.candidate_id.in_(ids[start:start + 500]))):
+            presence[row.candidate_id] = row
+    extras = {}
+    for c in candidates:
+        a = assessments[c.assessment_id]
+        coding = lifecycle.time_used(c, a, "coding", timestamp) if coding_enabled(a) else None
+        extras[c.id] = {"aptitude_avg_seconds": None, "technical_avg_seconds": None, "aptitude_away_seconds": None,
+                        "aptitude_flagged_questions": None, **times.get(c.id, {}),
+                        "coding_minutes": round(coding / 60, 1) if coding is not None else None,
+                        "ip_addresses": ip_text(ip_history(c, presence.get(c.id)))}
+    return extras
+
+
+def result_row(report: dict, assessment: Assessment, snapshots: dict[str, dict], extra: dict | None = None) -> dict:
+    """One student's marks: {key: (marks, most possible)}, or None for a round the assessment doesn't
+    have; then the time and address columns as text (None leaves the cell blank)."""
+    from .aptitude import split_technical
+    split = split_technical(assessment, report["set_name"], {"score": report["aptitude_score"], "sections": report["aptitude_sections"]},
+                            snapshots)
+    coding = (report["coding_score"], report["coding_max"]) if coding_enabled(assessment) else None
+    row = {"name": report["name"], "roll_number": report["roll_number"], "email": report["email"],
+           "aptitude": (split["aptitude"], split["aptitude_max"]) if split else None,
+           "technical": (split["technical"], split["technical_max"]) if split else None,
+           "aptitude_total": (split["total"], split["total_max"]) if split else None, "coding": coding}
+    row["total"] = (round((split["total"] if split else 0) + (coding[0] if coding else 0), 2),
+                    round((split["total_max"] if split else 0) + (coding[1] if coding else 0), 2))
+    extra = extra or {}
+    number = lambda value: None if value is None else marks_text(value)  # noqa: E731
+    row.update(aptitude_seconds=number(extra.get("aptitude_avg_seconds")), technical_seconds=number(extra.get("technical_avg_seconds")),
+               coding_minutes=number(extra.get("coding_minutes")), ip=extra.get("ip_addresses") or None)
+    return row
+
+
+def write_results(writer, reports: list[dict], assessments: dict[str, Assessment], snapshots: dict[str, dict], extras: dict[str, dict]):
+    rows = [result_row(r, assessments[r["assessment_id"]], snapshots[r["assessment_id"]], extras.get(r["id"])) for r in reports]
+    header = []
+    for label, key in RESULT_COLUMNS:
+        maxima = {cell[1] for row in rows if isinstance(cell := row[key], tuple)}
+        # "(out of 0)" says nothing useful (e.g. a set with no technical questions): leave the label plain.
+        header.append(f"{label} (out of {marks_text(maxima.pop())})" if len(maxima) == 1 and max(maxima) > 0 else label)
+    writer.writerow(header)
+    for row in rows:
+        cells = []
+        for _, key in RESULT_COLUMNS:
+            cell = row[key]
+            # Blank: the assessment has no such round. Marks: a number. Anything else: the student's own text.
+            cells.append("" if cell is None else marks_text(cell[0]) if isinstance(cell, tuple) else csv_safe(cell))
+        writer.writerow(cells)
+
+
 @router.get("/admin/reports.csv")
 def csv_report(request: Request, assessment_id: str | None = None, sort: Literal["recent", "score_desc", "score_asc"] = "recent",
                response_type: Literal["all", "code", "written", "mixed", "none"] = "all",
                grading_state: Literal["all", "pending", "complete", "needs_attention"] = "all", min_score: float | None = None,
-               max_score: float | None = None, search: str = "", status: str = "", actor=Depends(require_admin)):
+               max_score: float | None = None, search: str = "", status: str = "",
+               layout: Literal["detailed", "results"] = "detailed", actor=Depends(require_admin)):
+    """``layout=results``: the plain sheet (name, roll number, email and marks per part).
+    The default, ``detailed``, has every field of the report."""
     with request.app.state.platform.sessions() as db:
         q = select(Candidate).order_by(Candidate.started_at)
         if assessment_id:
             q = q.where(Candidate.assessment_id == assessment_id)
-        fields = ["roll_number", "name", "course", "phone", "email", "assessment_title", "set_name", "status", "finish_reason", "score", "max_score", "percentage",
-                  "aptitude_score", "aptitude_max", "aptitude_correct", "aptitude_wrong", "aptitude_answered", "aptitude_questions",
-                  "coding_score", "coding_max", "code_score", "written_score", "answer_mode", "grade_status", "score_provisional",
-                  "code_pending", "code_failed", "written_pending", "written_failed", "written_review_pending", "violations",
-                  "high_severity_events", "integrity_events", "review_decision", "review_note"]
         buffer = io.StringIO(newline="")
-        writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
-        writer.writeheader()
         rows = db.scalars(q).all()
         by_id = {a.id: a for a in db.scalars(select(Assessment).where(Assessment.id.in_({c.assessment_id for c in rows})))}
-        for row in filter_reports(batch_reports(db, rows, by_id), sort, response_type, grading_state, min_score, max_score, search, status):
-            # Spreadsheet formula injection protection for user-controlled text.
-            row = {k: ("'" + str(v) if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")) else v) for k, v in row.items()}
-            writer.writerow(row)
-    return StreamingResponse(iter(["\ufeff" + buffer.getvalue()]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=walkwel-assessment-results.csv"})
+        reports = filter_reports(batch_reports(db, rows, by_id), sort, response_type, grading_state, min_score, max_score, search, status)
+        from .aptitude import snapshot_map
+        snapshots = {a_id: snapshot_map(db, a_id) for a_id in {r["assessment_id"] for r in reports}}
+        shown = {r["id"] for r in reports}
+        extras = download_extras(db, [c for c in rows if c.id in shown], by_id, snapshots)
+        if layout == "results":
+            write_results(csv.writer(buffer), reports, by_id, snapshots, extras)
+        else:
+            writer = csv.DictWriter(buffer, fieldnames=DETAILED_FIELDS, extrasaction="ignore")
+            writer.writeheader()
+            for row in reports:
+                writer.writerow({k: csv_safe(v) for k, v in {**row, **extras.get(row["id"], {})}.items()})
+    name = "walkwel-assessment-results.csv" if layout == "results" else "walkwel-assessment-results-detailed.csv"
+    return StreamingResponse(iter(["\ufeff" + buffer.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename={name}"})
 
 
 @router.post("/admin/candidates/{candidate_id}/reset-pin")

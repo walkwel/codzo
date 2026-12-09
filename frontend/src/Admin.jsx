@@ -10,6 +10,7 @@ import {
   BarChart3,
   Bell,
   BookOpen,
+  CalendarClock,
   Brain,
   Check,
   CheckCircle2,
@@ -481,6 +482,9 @@ function Overview({ navigate, onCreate }) {
   );
 }
 
+// Published, but not open yet: a scheduled opening time (for example a reopen set for later).
+const opensLater = (a) => a.status === "published" && Boolean(a.starts_at) && a.starts_at * 1000 > Date.now();
+
 function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
   const { data, error, loading, reload } = useData("/admin/assessments");
   const [search, setSearch] = useState(""),
@@ -491,7 +495,8 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
     [copied, setCopied] = useState(""),
     // Deleting an assessment that has candidates also deletes their results: it has to be ticked.
     [understood, setUnderstood] = useState(false),
-    // Reopening: the closing time field (datetime-local), and what happened afterwards.
+    // Reopening: the opening and closing time fields (datetime-local), and what happened afterwards.
+    [reopenStarts, setReopenStarts] = useState(""),
     [reopenEnds, setReopenEnds] = useState(""),
     [notice, setNotice] = useState(""),
     // Publishing: who can join, and how many students the invitation list has.
@@ -513,11 +518,20 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
     setNotice("");
     // A closing time still ahead is kept (and shown); one that has passed must be replaced.
     const current = a.ends_at && a.ends_at * 1000 > Date.now() ? localInput(a.ends_at) : "";
+    setReopenStarts(""); // empty: open again right away
     setReopenEnds(current);
     setConfirm({ a, action: "reopen", endsInitial: current });
   };
   const reopening = confirm?.action === "reopen";
   const closingTimePassed = reopening && Boolean(confirm.a.ends_at) && confirm.a.ends_at * 1000 <= Date.now();
+  // A classic single-round assessment has no ready page, so it can only reopen right away.
+  const classicReopen = reopening && !Object.keys(confirm.a.rounds || {}).length;
+  // The closing time that will apply: the one in the field, or the current one if it was cleared.
+  const reopenClose = reopenEnds ? new Date(reopenEnds).getTime() : reopening && !closingTimePassed && confirm.a.ends_at ? confirm.a.ends_at * 1000 : null;
+  const reopenOpen = reopenStarts ? new Date(reopenStarts).getTime() : null;
+  const reopenOpensLater = Boolean(reopenOpen && reopenOpen > Date.now());
+  const reopenScheduleError =
+    reopenOpen && reopenClose && reopenClose <= reopenOpen ? "The closing time must be after the opening time." : "";
   const askToDelete = (a) => {
     setActionError("");
     setUnderstood(false);
@@ -533,9 +547,13 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
           : `/admin/assessments/${confirm.a.id}/${confirm.action}`,
         {
           method: deleting ? "DELETE" : "POST",
-          // Reopen sends a closing time only when it was changed (or had to be).
+          // Reopen sends an opening time only when one was chosen, and a closing time only
+          // when it was changed (or had to be).
           body: reopening
-            ? { ends_at: reopenEnds && reopenEnds !== confirm.endsInitial ? new Date(reopenEnds).toISOString() : null }
+            ? {
+                starts_at: reopenStarts ? new Date(reopenStarts).toISOString() : null,
+                ends_at: reopenEnds && reopenEnds !== confirm.endsInitial ? new Date(reopenEnds).toISOString() : null,
+              }
             : publishing
               ? { access }
               : undefined,
@@ -544,10 +562,14 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
       // An invite-only assessment goes straight to its invitations, to send the emails.
       if (publishing && access === "invite_only") setPanel(confirm.a.id);
       if (reopening) {
+        const opens = result.starts_at && result.starts_at * 1000 > Date.now();
         setNotice(
-          `“${confirm.a.title}” is open again with access code ${confirm.a.join_code}.` +
+          (opens
+            ? `“${confirm.a.title}” opens again on ${date(result.starts_at)} at ${time(result.starts_at)} with access code ${confirm.a.join_code}.`
+            : `“${confirm.a.title}” is open again with access code ${confirm.a.join_code}.`) +
+            (result.ends_at ? ` It closes on ${date(result.ends_at)} at ${time(result.ends_at)}.` : "") +
             (result.resumed
-              ? ` ${plural(result.resumed, "candidate")} who ${result.resumed === 1 ? "was" : "were"} in the middle of the test can continue with the time left when it was closed.`
+              ? ` ${plural(result.resumed, "candidate")} who ${result.resumed === 1 ? "was" : "were"} in the middle of the test can continue ${opens ? "once it opens, " : ""}with the time left when it was closed.`
               : ""),
         );
       }
@@ -617,8 +639,13 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
                 {a.description ||
                   "A new opportunity to discover great problem solvers."}
               </p>
-              {(a.round_plan?.length > 0 || a.access === "invite_only") && (
+              {(a.round_plan?.length > 0 || a.access === "invite_only" || opensLater(a)) && (
                 <div className="round-chips">
+                  {opensLater(a) && (
+                    <span className="round-chip scheduled">
+                      <CalendarClock size={13} /> Opens {date(a.starts_at)}, {time(a.starts_at)}
+                    </span>
+                  )}
                   {(a.round_plan || []).map((r, index) => (
                     <span key={r.key} className={`round-chip ${r.key}`}>
                       {r.key === "aptitude" ? <Brain size={13} /> : <Code2 size={13} />}
@@ -793,26 +820,46 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
                     : "This moves the closed assessment out of your active workspace. Reports and submitted code are retained."}
           </p>
           {reopening && (
-            <div className="reopen-closing-time">
-            <Field
-              label={closingTimePassed ? "New closing time" : "Closing time"}
-              required={closingTimePassed}
-              hint={
-                closingTimePassed
-                  ? `The closing time (${date(confirm.a.ends_at)}, ${time(confirm.a.ends_at)}) has passed. Choose a new one to reopen.`
-                  : confirm.a.ends_at
-                    ? "Change it if candidates need more time."
-                    : "Optional. Leave empty to keep it open until you close it."
-              }
-            >
-              <input
-                type="datetime-local"
-                aria-label={closingTimePassed ? "New closing time" : "Closing time"}
-                value={reopenEnds}
+            <div className="reopen-closing-time reopen-schedule">
+              <Field
+                label="Opening time"
+                hint={
+                  classicReopen
+                    ? "This classic single-round assessment reopens right away."
+                    : reopenOpensLater
+                      ? "Nobody can join or start before this time. Anyone who was mid-test waits too; their time left is kept."
+                      : "Leave empty to open it right away, or choose a later time."
+                }
+              >
+                <input
+                  type="datetime-local"
+                  aria-label="Opening time"
+                  value={reopenStarts}
+                  disabled={classicReopen}
+                  onChange={(e) => setReopenStarts(e.target.value)}
+                />
+              </Field>
+              <Field
+                label={closingTimePassed ? "New closing time" : "Closing time"}
                 required={closingTimePassed}
-                onChange={(e) => setReopenEnds(e.target.value)}
-              />
-            </Field>
+                error={reopenScheduleError}
+                hint={
+                  closingTimePassed
+                    ? `The closing time (${date(confirm.a.ends_at)}, ${time(confirm.a.ends_at)}) has passed. Choose a new one to reopen.`
+                    : confirm.a.ends_at
+                      ? "Change it if candidates need more time."
+                      : "Optional. Leave empty to keep it open until you close it."
+                }
+              >
+                <input
+                  type="datetime-local"
+                  aria-label={closingTimePassed ? "New closing time" : "Closing time"}
+                  aria-invalid={Boolean(reopenScheduleError)}
+                  value={reopenEnds}
+                  required={closingTimePassed}
+                  onChange={(e) => setReopenEnds(e.target.value)}
+                />
+              </Field>
             </div>
           )}
           {publishing && (
@@ -871,7 +918,7 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
                 Delete permanently
               </Button>
             ) : (
-              <Button busy={busy} disabled={(closingTimePassed && !reopenEnds) || needsList} onClick={action}>
+              <Button busy={busy} disabled={(closingTimePassed && !reopenEnds) || Boolean(reopenScheduleError) || needsList} onClick={action}>
                 {confirm.action === "publish"
                   ? "Publish assessment"
                   : confirm.action === "close"
@@ -1382,13 +1429,23 @@ function Candidates({ reports = false }) {
         <Button variant="secondary" icon={RefreshCw} onClick={reload}>
           Refresh
         </Button>
+        {/* Name, roll number, email and the marks of each part; every field is in the detailed file. */}
+        <a
+          className="btn btn-secondary"
+          href={"/api/platform/admin/reports.csv" + query + "&layout=detailed"}
+          download
+          title="Every field: contact details, set, status, grading, integrity events and review"
+        >
+          <FileText size={16} />
+          Detailed CSV
+        </a>
         <a
           className="btn btn-primary"
-          href={"/api/platform/admin/reports.csv" + query}
+          href={"/api/platform/admin/reports.csv" + query + "&layout=results"}
           download
         >
           <Download size={16} />
-          Export CSV
+          Download results
         </a>
       </PageHeading>
       {data && <Alert>{error}</Alert>}
@@ -1948,6 +2005,11 @@ function CandidateDetail({ detail, onClose, onUpdated }) {
             </span>
           </>
         )}
+        {detail.ip_addresses?.length > 0 && (
+          <span className="candidate-ips" title="Sign-in, Start, then any other address seen during the test">
+            IP <b>{detail.ip_addresses.join(" → ")}</b>
+          </span>
+        )}
         <Button variant="secondary" icon={RefreshCw} onClick={onUpdated}>
           Refresh report
         </Button>
@@ -2063,6 +2125,13 @@ function CandidateDetail({ detail, onClose, onUpdated }) {
   );
 }
 const OPTION_LETTERS = ["A", "B", "C", "D"];
+// 42 s, 1 m 05 s (question timer values).
+const spent = (seconds) => {
+  const s = Math.round(Number(seconds) || 0);
+  return s >= 60 ? `${Math.floor(s / 60)} m ${String(s % 60).padStart(2, "0")} s` : `${s} s`;
+};
+const TIME_FLAGS = { fast: "Much faster than usual", away: "Away, then correct" };
+
 function AptitudeReview({ review, assessmentId, onUpdated }) {
   const [editing, setEditing] = useState(null),
     [action, setAction] = useState("set_answer"),
@@ -2072,8 +2141,16 @@ function AptitudeReview({ review, assessmentId, onUpdated }) {
     [error, setError] = useState(""),
     [filter, setFilter] = useState("all");
   const sections = Object.entries(review.sections || {});
+  const timing = review.timing?.recorded ? review.timing : null;
+  const flagged = review.questions.filter((q) => q.flags?.length).length;
   const shown = review.questions.filter((q) =>
-    filter === "wrong" ? q.chosen_index !== null && !q.is_correct : filter === "unanswered" ? q.chosen_index === null : true,
+    filter === "wrong"
+      ? q.chosen_index !== null && !q.is_correct
+      : filter === "unanswered"
+        ? q.chosen_index === null
+        : filter === "flagged"
+          ? q.flags?.length
+          : true,
   );
   const save = async (e) => {
     e.preventDefault();
@@ -2116,11 +2193,38 @@ function AptitudeReview({ review, assessmentId, onUpdated }) {
           ))}
         </div>
       </div>
+      {timing && (
+        <div className={`aptitude-timing ${timing.mismatch ? "mismatch" : ""}`}>
+          <Clock3 size={15} />
+          <span>
+            On questions <b>{spent(timing.seconds)}</b>
+          </span>
+          <span>
+            Away from the test <b>{spent(timing.away_seconds)}</b>
+          </span>
+          {timing.round_seconds !== null && (
+            <span>
+              Round time <b>{spent(timing.round_seconds)}</b>
+            </span>
+          )}
+          {flagged > 0 && (
+            <span className="timing-flagged">
+              <Flag size={13} /> {flagged} flagged {flagged === 1 ? "answer" : "answers"}
+            </span>
+          )}
+          {timing.mismatch && (
+            <em>
+              <AlertTriangle size={13} /> These times exceed the round time on the server clock; treat them as unreliable.
+            </em>
+          )}
+        </div>
+      )}
       <div className="tabs compact-tabs">
         {[
           ["all", "All questions"],
           ["wrong", "Wrong"],
           ["unanswered", "Unanswered"],
+          ...(flagged ? [["flagged", `Flagged (${flagged})`]] : []),
         ].map(([key, label]) => (
           <button key={key} className={filter === key ? "active" : ""} onClick={() => setFilter(key)}>
             {label}
@@ -2153,6 +2257,12 @@ function AptitudeReview({ review, assessmentId, onUpdated }) {
               <b>{q.prompt.replace(/[*_`#>|]/g, "").slice(0, 120)}</b>
               <Badge tone={q.chosen_index === null ? "gray" : q.is_correct ? "green" : "rose"}>{awarded}</Badge>
               {q.override && <Badge tone="amber">key corrected</Badge>}
+              {(q.flags || []).map((flag) => (
+                <Badge tone="amber" key={flag}>
+                  {TIME_FLAGS[flag] || flag}
+                </Badge>
+              ))}
+              {timing && <span className="aptitude-time">{spent(q.seconds)}</span>}
               <small>{q.section}</small>
             </summary>
             <div className="aptitude-item-body">
@@ -2173,6 +2283,12 @@ function AptitudeReview({ review, assessmentId, onUpdated }) {
                 {q.changes === 1 ? "time" : "times"}
                 {q.marked ? " · marked for review" : ""}
               </small>
+              {timing && (
+                <small className="form-note aptitude-time-note">
+                  On screen {spent(q.seconds)} · away {spent(q.away_seconds)} · opened {q.visits} {q.visits === 1 ? "time" : "times"}
+                  {q.median_seconds !== null && q.median_seconds !== undefined ? ` · everyone's median ${spent(q.median_seconds)}` : ""}
+                </small>
+              )}
               {q.explanation && <p className="aptitude-explanation">{q.explanation}</p>}
               {q.override && <p className="form-note">Correction: {q.override.reason}</p>}
               {editing?.id === q.id ? (

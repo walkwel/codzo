@@ -748,6 +748,14 @@
   font-size: 14px;
   font-weight: 800;
 }
+/* Ready page: a reopen scheduled for later; Start unlocks at the opening time. */
+.camera-waiting.opens-later {
+  border-color: var(--indigo-100);
+  background: linear-gradient(120deg, var(--indigo-50), #fff 90%);
+}
+.camera-waiting.opens-later > svg {
+  color: var(--indigo-600);
+}
 
 /* Live monitor: the camera rule, and anyone who cannot start without a camera. */
 .camera-bar {

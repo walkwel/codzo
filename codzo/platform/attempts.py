@@ -339,6 +339,47 @@ class TransitionError(ValueError):
     """An invalid lifecycle request (wrong round, already started, ...)."""
 
 
+def round_used_seconds(state: dict | None, key: str, timestamp: float) -> float | None:
+    """Seconds round ``key`` has run for this candidate: from its start to its end (or
+    ``timestamp`` while it runs), without the time it waited for a resume after a reopen.
+    ``state`` should be resolved. None when the round never started."""
+    r = next((r for r in (state or {}).get("rounds", []) if r.get("key") == key), None)
+    if not r or r.get("started_at") is None:
+        return None
+    used = float(r.get("used_before") or 0)
+    if r.get("waiting"):
+        return used  # reopened; the clock restarts when the candidate presses Start
+    start = r.get("resumed_at") or r["started_at"]
+    end = r["ended_at"] if r.get("ended_at") is not None else min(timestamp, r.get("deadline") or timestamp)
+    return used + max(0.0, end - start)
+
+
+def time_used(candidate: Candidate, assessment: Assessment, key: str, timestamp: float | None = None) -> float | None:
+    """Seconds the candidate spent in round ``key``, from the server's clock. The original
+    single-round flow is all coding: start to finish, less any time it was closed before a reopen."""
+    timestamp = timestamp or now()
+    if not candidate.attempt_state:
+        if key != "coding":
+            return None
+        end = candidate.finalized_at if candidate.finalized_at is not None else min(timestamp, candidate.deadline)
+        return max(0.0, end - candidate.started_at - float(candidate.paused_seconds or 0))
+    state = candidate.attempt_state
+    if candidate.finalized_at is None:
+        state = resolve(state, candidate.deadline, timestamp)
+    return round_used_seconds(state, key, timestamp)
+
+
+def not_open_yet(assessment: Assessment, timestamp: float) -> bool:
+    """Before the opening time. Only a reopen scheduled for later leaves joined candidates
+    waiting here: a normal publish lets nobody join before it opens."""
+    return bool(assessment.starts_at and timestamp < assessment.starts_at)
+
+
+def opens_message(assessment: Assessment) -> str:
+    from .mail import format_time  # the same local time as the invitation emails
+    return f"This assessment opens on {format_time(assessment.starts_at)}."
+
+
 def placeholder_deadline(assessment: Assessment, timestamp: float) -> float:
     """``Candidate.deadline`` is required; before Start it only bounds the ready page."""
     return assessment.ends_at or timestamp + 7 * 86400
@@ -350,6 +391,8 @@ def start_attempt(candidate: Candidate, assessment: Assessment, consent: dict, t
     s = copy.deepcopy(candidate.attempt_state)
     if s.get("phase") != "ready":
         raise TransitionError("This assessment has already started")
+    if not_open_yet(assessment, timestamp):
+        raise TransitionError(opens_message(assessment))
     resume = s.get("resume")
     if resume:
         overall = timestamp + resume["overall_remaining"]
@@ -357,6 +400,9 @@ def start_attempt(candidate: Candidate, assessment: Assessment, consent: dict, t
             overall = min(overall, assessment.ends_at)
         index = resume["round_index"]
         current = s["rounds"][index]
+        if current.pop("waiting", None):
+            # Its time used so far is in ``used_before``; this stretch starts now.
+            current["resumed_at"] = timestamp
         current.update(started_at=current.get("started_at") or timestamp,
                        deadline=min(timestamp + resume["round_remaining"], overall), ended_at=None, end_reason=None)
         current.pop("ended_by", None)
@@ -364,6 +410,8 @@ def start_attempt(candidate: Candidate, assessment: Assessment, consent: dict, t
             later.update(started_at=None, deadline=None, ended_at=None, end_reason=None)
             later.pop("ended_by", None)
             later.pop("auto_started", None)
+            for timing in ("used_before", "waiting", "resumed_at"):
+                later.pop(timing, None)
         s.update(phase="active", index=index, resume=None, resumes=int(s.get("resumes", 0)) + 1)
     else:
         overall = timestamp + assessment.duration_minutes * 60
@@ -430,6 +478,8 @@ def reopen(candidate: Candidate, assessment: Assessment, extra_seconds: int, tim
         deadline = timestamp + overall_remaining
         if assessment.ends_at:
             deadline = min(deadline, assessment.ends_at)
+        # The time between finishing and this reopen is not time spent on the test.
+        candidate.paused_seconds = float(candidate.paused_seconds or 0) + max(0.0, timestamp - finished)
         candidate.deadline, candidate.finalized_at, candidate.finish_reason, candidate.written_locked_at = deadline, None, None, None
         return {"overall_remaining": deadline - timestamp}
     s = copy.deepcopy(candidate.attempt_state)
@@ -442,6 +492,10 @@ def reopen(candidate: Candidate, assessment: Assessment, extra_seconds: int, tim
     r = rounds[index]
     if r.get("started_at") is not None and r.get("deadline") is not None and r.get("ended_at") is not None:
         round_remaining = max(0.0, r["deadline"] - r["ended_at"]) + extra_seconds
+        # Keep the time used so far: the round's clock stops until the candidate presses Start.
+        r["used_before"] = round_used_seconds({"rounds": [r]}, r["key"], r["ended_at"])
+        r["waiting"] = True
+        r.pop("resumed_at", None)
     else:
         round_remaining = r["duration"] + extra_seconds
         r["started_at"] = None

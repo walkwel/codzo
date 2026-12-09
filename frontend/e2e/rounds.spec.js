@@ -168,7 +168,9 @@ test('aptitude and coding rounds in a secure window, monitored, resumed and repo
     const paper = await (await candidate.request.get(`${API}/candidate/aptitude/paper`)).json();
     expect(paper.questions).toHaveLength(6);
     for (const question of paper.questions) {
-      expect(Object.keys(question).sort()).toEqual(['answer', 'id', 'image', 'marked', 'marks', 'number', 'options', 'prompt', 'section', 'visited']);
+      expect(Object.keys(question).sort()).toEqual(['answer', 'id', 'image', 'marked', 'marks', 'number', 'options', 'prompt', 'section', 'time', 'visited']);
+      // The candidate's own saved time on the question (on screen, away, visits), or nothing yet.
+      if (question.time !== null) expect(question.time.map((n) => typeof n)).toEqual(['number', 'number', 'number']);
       for (const option of question.options) expect(Object.keys(option).sort()).toEqual(['key', 'text']);
     }
     expect(JSON.stringify(paper)).not.toContain(`Worked solution ${suffix}`);

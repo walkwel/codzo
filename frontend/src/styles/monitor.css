@@ -279,6 +279,21 @@
 .reopen-closing-time {
   margin: 14px 0 4px;
 }
+/* Reopen: when it opens again and when it closes, side by side. */
+.reopen-schedule {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.reopen-schedule input:disabled {
+  background: var(--ink-50, #f4f5fa);
+  cursor: not-allowed;
+}
+@media (max-width: 640px) {
+  .reopen-schedule {
+    grid-template-columns: 1fr;
+  }
+}
 /* Coding test library rows: archive / restore, delete (archived only), open in the studio. */
 .problem-actions {
   display: flex;
@@ -874,6 +889,11 @@
 .round-chip.secure {
   background: var(--emerald-50);
   color: var(--emerald-700);
+}
+.round-chip.scheduled {
+  background: var(--amber-50);
+  color: var(--amber-700, #b45309);
+  box-shadow: inset 0 0 0 1px var(--amber-200);
 }
 
 /* ---------------------------------------------------------------- live monitor */
@@ -1605,6 +1625,61 @@ tr.row-alarm td {
   color: var(--ink-400);
   font-size: 11.5px;
   white-space: nowrap;
+}
+/* Question timer (reported by the candidate's browser; review signals only). */
+.aptitude-timing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  color: var(--ink-600);
+  font-size: 12.5px;
+}
+.aptitude-timing > svg {
+  color: var(--royal-600);
+}
+.aptitude-timing b {
+  color: var(--ink-900);
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+}
+.aptitude-timing.mismatch {
+  border-color: var(--rose-200);
+  background: var(--rose-50);
+}
+.aptitude-timing em {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--rose-700);
+  font-style: normal;
+  font-weight: 600;
+}
+.timing-flagged {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--amber-50);
+  color: var(--amber-700);
+  font-weight: 700;
+}
+.aptitude-time {
+  flex-shrink: 0;
+  color: var(--ink-600);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.candidate-ips b {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 .aptitude-number {
   flex-shrink: 0;

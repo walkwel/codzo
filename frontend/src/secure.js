@@ -544,13 +544,22 @@ class SecureSession {
   async heartbeat() {
     if (!this.active) return;
     const context = this.context() || {};
+    const body = { client_id: this.clientId, secure: this.secureState(), round: context.round || null,
+                   question: context.question ? String(context.question).slice(0, 64) : null,
+                   answered: Number.isFinite(context.answered) ? context.answered : null, online: navigator.onLine };
+    // Aptitude question times not yet saved with an answer (see questionClock.js).
+    const times = !this.timesRefused && typeof context.times === "function" ? context.times() : null;
     try {
-      const result = await api("/candidate/heartbeat", {
-        method: "POST",
-        body: { client_id: this.clientId, secure: this.secureState(), round: context.round || null,
-                question: context.question ? String(context.question).slice(0, 64) : null,
-                answered: Number.isFinite(context.answered) ? context.answered : null, online: navigator.onLine },
-      });
+      let result;
+      try {
+        result = await api("/candidate/heartbeat", { method: "POST", body: times ? { ...body, times } : body });
+      } catch (e) {
+        // A server from before the timer refuses the field: report without it from now on.
+        if (!times || e.status !== 422) throw e;
+        this.timesRefused = true;
+        result = await api("/candidate/heartbeat", { method: "POST", body });
+      }
+      if (times && !this.timesRefused) context.timesSent?.(times);
       this.live = Boolean(result.live);
       const interval = Number(result.snapshot_interval || this.policy.snapshot_interval_seconds || 60);
       if (interval !== this.snapshotInterval) {
@@ -605,8 +614,8 @@ class SecureSession {
 
 export const secure = new SecureSession();
 
-// Mutable context the heartbeat reports (round, current question, answered count).
-export const secureContext = { round: null, question: null, answered: null };
+// Mutable context the heartbeat reports (round, current question, answered count, aptitude question times).
+export const secureContext = { round: null, question: null, answered: null, times: null, timesSent: null };
 
 // A faint tiled watermark (roll number and name) makes photos of questions traceable.
 export function watermarkStyle(text) {

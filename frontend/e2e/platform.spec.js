@@ -270,6 +270,12 @@ test('administrator authoring, real candidate evaluation, recovery and reporting
     const csvResponse = await admin.request.get(`/api/platform/admin/reports.csv?assessment_id=${initialAttempt.assessment.id}`);
     expect(csvResponse.status()).toBe(200);
     expect(await csvResponse.text()).toContain(rollNumber);
+    // The results sheet: one plain row per student.
+    const results = await admin.request.get(`/api/platform/admin/reports.csv?assessment_id=${initialAttempt.assessment.id}&layout=results`);
+    expect(results.status()).toBe(200);
+    const [header, row] = (await results.text()).replace(/^﻿/, '').trim().split(/\r?\n/);
+    expect(header).toMatch(/^Name,Roll number,Email,Aptitude marks,Technical aptitude marks,Aptitude \+ technical total,Coding marks/);
+    expect(row).toContain(rollNumber);
 
     await candidate.getByRole('button', { name: 'Finish test', exact: true }).click();
     await candidate.getByRole('dialog', { name: 'Ready to call it a test?' }).getByRole('button', { name: 'Finish assessment', exact: true }).click();

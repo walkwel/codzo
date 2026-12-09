@@ -648,8 +648,9 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     await expect(
       admin.getByRole("button", { name: lowName, exact: true }),
     ).toHaveCount(0);
+    // The detailed file: every field, with the page's filters.
     const exportLink = admin.getByRole("link", {
-      name: "Export CSV",
+      name: "Detailed CSV",
       exact: true,
     });
     const href = await exportLink.getAttribute("href");
@@ -663,6 +664,26 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     expect(csv).not.toContain(lowName);
     expect(csv).toContain("56.0");
     expect(csv).toContain("written_review_pending");
+    // The results sheet: the same students, with the marks of each part (written counts as coding).
+    const resultsHref = await admin
+      .getByRole("link", { name: "Download results", exact: true })
+      .getAttribute("href");
+    expect(resultsHref).toContain("grading_state=complete");
+    expect(resultsHref).toContain("layout=results");
+    const results = (await (await admin.request.get(resultsHref)).text()).replace(/^﻿/, "");
+    const [header, ...lines] = results.trim().split(/\r?\n/);
+    expect(header).toMatch(/^Name,Roll number,Email,Aptitude marks.*,Coding marks.*,Total marks/);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(name);
+    const columns = header.split(",");
+    const cell = (title) => lines[0].split(",")[columns.findIndex((c) => c.startsWith(title))];
+    expect(cell("Coding marks")).toBe("56"); // the written answer counts as coding
+    expect(cell("Total marks")).toBe("56");
+    // No aptitude round, so no aptitude times; the coding time and the address are filled in.
+    expect(columns.slice(-4)).toEqual(["Avg seconds per aptitude question", "Avg seconds per technical question", "Coding time (minutes)", "IP address"]);
+    expect([cell("Avg seconds per aptitude question"), cell("Avg seconds per technical question")]).toEqual(["", ""]);
+    expect(Number(cell("Coding time (minutes)"))).toBeGreaterThan(0);
+    expect(cell("IP address")).toBe("127.0.0.1");
     await snapshot(admin, testInfo, "written-reviewed-report");
     expect(browserErrors).toEqual([]);
   } finally {

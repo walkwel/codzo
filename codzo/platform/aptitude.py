@@ -20,12 +20,13 @@ import json
 import math
 import re
 import secrets
+import statistics
 import zlib
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import bindparam, case, func, or_, select, text
 
 from .attempts import SAVE_GRACE_SECONDS, TransitionError, current_round, limit_candidate, persist, resolve, round_open
 from .database import AptitudeAnswer, AptitudeQuestion, AptitudeSnapshot, Assessment, Candidate, now
@@ -540,7 +541,9 @@ def paper_view(db, candidate: Candidate, assessment: Assessment, paper: dict) ->
         questions.append({"id": item["id"], "number": number, "section": payload["category"], "prompt": payload["prompt"],
                           "image": payload.get("image"), "marks": item["marks"],
                           "options": [{"key": option_key(salt, item["id"], index), "text": payload["options"][index]} for index in item["options"]],
-                          "answer": chosen, "marked": bool(answer and answer.marked), "visited": bool(answer and answer.visited_at)})
+                          "answer": chosen, "marked": bool(answer and answer.marked), "visited": bool(answer and answer.visited_at),
+                          # Saved timer totals, so a reload or another computer continues from them.
+                          "time": [answer.seconds_on or 0, answer.seconds_away or 0, answer.visits or 0] if answer else None})
     config = aptitude_config(assessment)
     return {"questions": questions, "sections": [{"name": k, "count": v} for k, v in sections.items()],
             "negative_marking": float(config.get("negative_marking") or 0),
@@ -602,6 +605,38 @@ def score_paper(assessment: Assessment, paper: dict | None, answers: dict[str, A
     return result
 
 
+def is_technical(category: str) -> bool:
+    """Counted as technical aptitude in the results download: the built-in "Technical aptitude"
+    category and any custom category named with "technical" (e.g. "Technical - DBMS")."""
+    return "technical" in (category or "").casefold()
+
+
+def split_technical(assessment: Assessment, set_name: str, result: dict | None, snapshots: dict[str, dict]) -> dict | None:
+    """The aptitude round's marks in two parts, technical and the rest, each with the most it
+    could be. The parts always add up to the round's score. None without an aptitude round."""
+    if not aptitude_config(assessment).get("enabled"):
+        return None
+    result = result or {}
+    sections = result.get("sections") or {}
+    if sections:  # scored from the candidate's paper
+        technical = sum(s["score"] for name, s in sections.items() if is_technical(name))
+        technical_max = sum(s["max"] for name, s in sections.items() if is_technical(name))
+        total_max = sum(s["max"] for s in sections.values())
+    else:  # no paper yet (not started): what it would hold, as build_paper and score_paper count it
+        technical = technical_max = total_max = 0.0
+        for entry in aptitude_entries(assessment, set_name):
+            payload = snapshots.get(entry["question_id"])
+            if not payload or key_override(assessment, entry["question_id"]).get("action") == "exclude":
+                continue
+            marks = float(entry.get("marks") or payload.get("marks") or 1)
+            total_max += marks
+            technical_max += marks if is_technical(payload["category"]) else 0
+    score = float(result.get("score") or 0)
+    return {"aptitude": round(score - technical, 2), "aptitude_max": round(total_max - technical_max, 2),
+            "technical": round(technical, 2), "technical_max": round(technical_max, 2),
+            "total": round(score, 2), "total_max": round(total_max, 2)}
+
+
 def batch_scores(db, candidates: list[Candidate], assessments: dict[str, Assessment]) -> dict[str, dict]:
     """Aptitude results for many candidates with one answer query per call."""
     relevant = [c for c in candidates if aptitude_config(assessments[c.assessment_id]).get("enabled")]
@@ -629,10 +664,148 @@ def batch_scores(db, candidates: list[Candidate], assessments: dict[str, Assessm
     return results
 
 
+# ---------------------------------------------------------------- time per question (reported by the browser)
+#
+# The candidate's browser times each question: seconds on screen, seconds outside the exam
+# window while it was open, and visits. The totals ride on requests the page already sends
+# (answer saves, the heartbeat, the round submit), so timing adds no requests. They are review
+# signals only: nothing here touches an answer or a score.
+
+TIME_GRACE_SECONDS = 120  # the heartbeat after the round ends still brings its last seconds
+TIME_SLACK_SECONDS = 5
+FAST_SHARE, FAST_FLOOR_SECONDS, AWAY_FLAG_SECONDS, MEDIAN_MINIMUM = 0.25, 3.0, 10.0, 5
+
+
+def parse_times(raw) -> dict[str, tuple[float, float, int]]:
+    """``{question_id: [seconds on screen, seconds away, visits]}`` read leniently: anything
+    malformed is dropped, so a time report can never make the request carrying it fail."""
+    times: dict[str, tuple[float, float, int]] = {}
+    if not isinstance(raw, dict):
+        return times
+    for question_id, value in list(raw.items())[:300]:
+        if not isinstance(question_id, str) or len(question_id) > 32 or not isinstance(value, (list, tuple)) or len(value) < 2:
+            continue
+        try:
+            on, away = float(value[0]), float(value[1])
+            visits = int(value[2]) if len(value) > 2 and value[2] is not None else 0
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(on) and math.isfinite(away):
+            times[question_id] = (max(0.0, on), max(0.0, away), max(0, visits))
+    return times
+
+
+def body_times(bodies: dict[str, "AnswerBody"]) -> dict[str, tuple[float, float, int]]:
+    """The totals carried by answer saves (each field is optional)."""
+    return parse_times({qid: [b.seconds or 0, b.away or 0, b.visits or 0] for qid, b in bodies.items()
+                        if b.seconds is not None or b.away is not None or b.visits is not None})
+
+
+def _larger(column, name: str):
+    return case((column < bindparam(name), bindparam(name)), else_=column)
+
+
+def record_times(db, candidate: Candidate, times: dict[str, tuple[float, float, int]], timestamp: float) -> int:
+    """Store reported running totals. Each value only grows (the larger one is kept in SQL, so a
+    late, repeated or concurrent report is harmless) and is capped at the time the aptitude round
+    has actually run on the server's clock. Only rows that exist are updated (opening a question
+    saves its row), so no candidate lock is needed. Returns the number of questions updated."""
+    if not times or not candidate.attempt_state:
+        return 0
+    from .attempts import round_used_seconds
+    state = candidate.attempt_state
+    paper = {q["id"] for q in ((state.get("paper") or {}).get("questions") or [])}
+    if candidate.finalized_at is None:
+        state = resolve(state, candidate.deadline, timestamp)
+    r = next((r for r in state.get("rounds", []) if r.get("key") == "aptitude"), None)
+    if not r or r.get("started_at") is None or (r.get("ended_at") is not None and timestamp - r["ended_at"] > TIME_GRACE_SECONDS):
+        return 0
+    limit = (round_used_seconds(state, "aptitude", timestamp) or 0) + TIME_SLACK_SECONDS
+    rows = [{"t_cid": candidate.id, "t_qid": qid, "t_on": round(min(on, limit), 1), "t_away": round(min(away, limit), 1),
+             "t_visits": min(visits, 1000)} for qid, (on, away, visits) in times.items() if qid in paper]
+    if not rows:
+        return 0
+    table = AptitudeAnswer.__table__
+    statement = (table.update().where(table.c.candidate_id == bindparam("t_cid"), table.c.question_id == bindparam("t_qid"))
+                 .values(seconds_on=_larger(table.c.seconds_on, "t_on"), seconds_away=_larger(table.c.seconds_away, "t_away"),
+                         visits=_larger(table.c.visits, "t_visits")))
+    db.execute(statement, rows)
+    return len(rows)
+
+
+def question_medians(db, assessment_id: str) -> dict[str, tuple[float, int]]:
+    """Per question: the median seconds on screen of everyone who has time recorded, and how many."""
+    values: dict[str, list[float]] = {}
+    for question_id, seconds in db.execute(select(AptitudeAnswer.question_id, AptitudeAnswer.seconds_on)
+                                           .join(Candidate, Candidate.id == AptitudeAnswer.candidate_id)
+                                           .where(Candidate.assessment_id == assessment_id, AptitudeAnswer.seconds_on > 0)):
+        values.setdefault(question_id, []).append(float(seconds))
+    return {qid: (statistics.median(times), len(times)) for qid, times in values.items()}
+
+
+def time_flags(seconds_on: float, seconds_away: float, correct: bool, median: tuple[float, int] | None) -> list[str]:
+    """Review signals for one answered question: "fast" (correct in a small share of the usual
+    time, once enough candidates have a time) and "away" (correct after time outside the window)."""
+    if not correct:
+        return []
+    flags = []
+    if median and median[1] >= MEDIAN_MINIMUM and 0 < seconds_on <= max(FAST_FLOOR_SECONDS, FAST_SHARE * median[0]):
+        flags.append("fast")
+    if seconds_away >= AWAY_FLAG_SECONDS:
+        flags.append("away")
+    return flags
+
+
+def _answered_correctly(assessment: Assessment, payload: dict, question_id: str, answer: AptitudeAnswer | None) -> bool:
+    choice = answer.choice if answer else None
+    return choice is not None and choice == key_override(assessment, question_id).get("correct_index", payload["correct_index"])
+
+
+def _has_time(answers) -> bool:
+    return any(a.visits or a.seconds_on or a.seconds_away for a in answers)
+
+
+def time_summaries(db, candidates: list[Candidate], assessments: dict[str, Assessment],
+                   snapshots: dict[str, dict[str, dict]]) -> dict[str, dict]:
+    """For the downloads, per candidate with an aptitude paper and recorded time: average seconds
+    per aptitude and per technical question (on screen), seconds away, and flagged questions."""
+    relevant = [c for c in candidates if (c.attempt_state or {}).get("paper") and aptitude_config(assessments[c.assessment_id]).get("enabled")]
+    answers: dict[str, dict[str, AptitudeAnswer]] = {c.id: {} for c in relevant}
+    ids = [c.id for c in relevant]
+    for start in range(0, len(ids), 500):
+        for row in db.scalars(select(AptitudeAnswer).where(AptitudeAnswer.candidate_id.in_(ids[start:start + 500]))):
+            answers[row.candidate_id][row.question_id] = row
+    medians = {assessment_id: question_medians(db, assessment_id) for assessment_id in {c.assessment_id for c in relevant}}
+    summaries = {}
+    for c in relevant:
+        if not _has_time(answers[c.id].values()):
+            continue  # an attempt from before time was recorded
+        a, shots = assessments[c.assessment_id], snapshots.get(c.assessment_id) or snapshot_map(db, c.assessment_id)
+        totals = {"aptitude": [0.0, 0], "technical": [0.0, 0]}
+        away, flagged = 0.0, 0
+        for item in c.attempt_state["paper"]["questions"]:
+            payload = shots.get(item["id"])
+            if not payload:
+                continue
+            answer = answers[c.id].get(item["id"])
+            on, gone = (float(answer.seconds_on or 0), float(answer.seconds_away or 0)) if answer else (0.0, 0.0)
+            part = totals["technical" if is_technical(payload["category"]) else "aptitude"]
+            part[0] += on
+            part[1] += 1
+            away += gone
+            if time_flags(on, gone, _answered_correctly(a, payload, item["id"], answer), medians[c.assessment_id].get(item["id"])):
+                flagged += 1
+        summaries[c.id] = {"aptitude_avg_seconds": round(totals["aptitude"][0] / totals["aptitude"][1], 1) if totals["aptitude"][1] else None,
+                           "technical_avg_seconds": round(totals["technical"][0] / totals["technical"][1], 1) if totals["technical"][1] else None,
+                           "aptitude_away_seconds": round(away, 1), "aptitude_flagged_questions": flagged}
+    return summaries
+
+
 def candidate_review(db, candidate: Candidate, assessment: Assessment) -> dict | None:
     """Administrator view of the candidate's paper, choices and the answer key."""
     if not aptitude_config(assessment).get("enabled"):
         return None
+    from .attempts import time_used
     snapshots = snapshot_map(db, assessment.id)
     answers = {a.question_id: a for a in db.scalars(select(AptitudeAnswer).where(AptitudeAnswer.candidate_id == candidate.id))}
     paper = (candidate.attempt_state or {}).get("paper")
@@ -640,6 +813,7 @@ def candidate_review(db, candidate: Candidate, assessment: Assessment) -> dict |
     if not paper:
         entries = aptitude_entries(assessment, candidate.set_name)
         summary["max"] = round(sum(float(e.get("marks") or 1) for e in entries), 2)
+    medians = question_medians(db, assessment.id) if paper else {}
     questions = []
     for number, item in enumerate((paper or {}).get("questions", []), start=1):
         payload = snapshots.get(item["id"])
@@ -649,14 +823,28 @@ def candidate_review(db, candidate: Candidate, assessment: Assessment) -> dict |
         answer = answers.get(item["id"])
         correct_index = override.get("correct_index", payload["correct_index"])
         choice = answer.choice if answer else None
+        on, away = (float(answer.seconds_on or 0), float(answer.seconds_away or 0)) if answer else (0.0, 0.0)
+        median = medians.get(item["id"])
         questions.append({"number": number, "id": item["id"], "section": payload["category"], "difficulty": payload["difficulty"],
                           "prompt": payload["prompt"], "has_image": bool(payload.get("image")), "options": payload["options"],
                           "display_order": item["options"], "correct_index": correct_index, "chosen_index": choice,
                           "is_correct": override.get("action") == "bonus" or (choice is not None and choice == correct_index),
                           "marks": item["marks"], "override": override or None, "explanation": payload.get("explanation", ""),
                           "changes": answer.changes if answer else 0, "answered_at": answer.answered_at if answer else None,
-                          "marked": bool(answer and answer.marked)})
-    return {**summary, "questions": questions, "negative_marking": float(aptitude_config(assessment).get("negative_marking") or 0)}
+                          "marked": bool(answer and answer.marked),
+                          "seconds": round(on, 1), "away_seconds": round(away, 1), "visits": answer.visits if answer else 0,
+                          "median_seconds": round(median[0], 1) if median and median[1] >= MEDIAN_MINIMUM else None,
+                          "flags": time_flags(on, away, _answered_correctly(assessment, payload, item["id"], answer), median)})
+    recorded = _has_time(answers.values())
+    on_total = round(sum(q["seconds"] for q in questions), 1)
+    away_total = round(sum(q["away_seconds"] for q in questions), 1)
+    round_seconds = time_used(candidate, assessment, "aptitude") if paper else None
+    timing = {"recorded": recorded, "seconds": on_total, "away_seconds": away_total,
+              "round_seconds": round(round_seconds, 1) if round_seconds is not None else None,
+              # Browser totals beyond the server's own round time: the timing can't be trusted.
+              "mismatch": bool(recorded and round_seconds is not None and on_total + away_total > round_seconds + 15)}
+    return {**summary, "questions": questions, "timing": timing,
+            "negative_marking": float(aptitude_config(assessment).get("negative_marking") or 0)}
 
 
 # ---------------------------------------------------------------- candidate endpoints
@@ -665,6 +853,11 @@ class AnswerBody(StrictModel):
     option: str | None = Field(default=None, max_length=24)
     marked: bool | None = None
     clear: bool = False
+    # Optional running totals from the browser's question timer (see record_times). Unbounded
+    # here on purpose: record_times caps them, and a strange value must not fail the save.
+    seconds: float | None = None
+    away: float | None = None
+    visits: int | None = None
 
 
 class BatchAnswer(AnswerBody):
@@ -743,7 +936,11 @@ def candidate_answer(request: Request, question_id: str, body: AnswerBody, candi
         c, a = _aptitude_context(request, db, candidate_id, write=True)
         timestamp = now()
         _writable_aptitude(c, a, timestamp)
-        return _save_answer(db, c, a, question_id, body, timestamp)
+        saved = _save_answer(db, c, a, question_id, body, timestamp)
+        if times := body_times({question_id: body}):
+            db.flush()  # the row exists before its time is updated
+            record_times(db, c, times, timestamp)
+        return saved
 
 
 @router.post("/candidate/aptitude/answers")
@@ -757,8 +954,12 @@ def candidate_answers(request: Request, body: BatchBody, candidate_id=Depends(re
         c, a = _aptitude_context(request, db, candidate_id, write=True)
         timestamp = now()
         _writable_aptitude(c, a, timestamp)
-        return {"saved": [_save_answer(db, c, a, item.question_id, AnswerBody(option=item.option, marked=item.marked, clear=item.clear), timestamp)
-                          for item in body.answers]}
+        saved = [_save_answer(db, c, a, item.question_id, AnswerBody(option=item.option, marked=item.marked, clear=item.clear), timestamp)
+                 for item in body.answers]
+        if times := body_times({item.question_id: item for item in body.answers}):
+            db.flush()
+            record_times(db, c, times, timestamp)
+        return {"saved": saved}
 
 
 # ---------------------------------------------------------------- answer key corrections (admin)

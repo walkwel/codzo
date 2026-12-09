@@ -74,8 +74,10 @@ services:
       - --workers=${CODZO_API_WORKERS:-4}
       - --timeout-keep-alive=60
       - --proxy-headers
-      # All peers on the API's Docker networks must be trusted.
-      - --forwarded-allow-ips=*
+      # Trust X-Forwarded-For only from proxies on private networks (the frontend container,
+      # a host nginx, a tunnel agent on this machine), so a student can't fake their address.
+      # Set CODZO_FORWARDED_ALLOW_IPS='*' to trust every peer, as before.
+      - "--forwarded-allow-ips=${CODZO_FORWARDED_ALLOW_IPS:-127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}"
     environment:
       <<: *platform-environment
       CODZO_WORKER_ENABLED: 'false'

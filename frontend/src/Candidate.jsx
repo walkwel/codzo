@@ -15,6 +15,7 @@ import {
   ArrowRight,
   Bookmark,
   BookmarkCheck,
+  CalendarClock,
   Brain,
   Camera,
   CheckCircle2,
@@ -50,10 +51,11 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { api, insideSafeExamBrowser, millis } from "./api";
+import { api, date, insideSafeExamBrowser, millis, time } from "./api";
 import { Alert, Badge, Brand, Button, Loading, MiniAvatar, Modal, Progress } from "./ui";
 import { CAPTURE_HTTPS_MESSAGE, detectEnvironment, hasCameraDevice, secure, secureContext, useSecure, watermarkStyle } from "./secure";
 import { CameraDock, useCameraDocked } from "./camera";
+import { QuestionClock } from "./questionClock";
 import { ViolationCounter } from "./violations";
 
 const CodingRound = lazy(() => import("./CodingRound"));
@@ -344,6 +346,9 @@ function ReadyPage({ attempt, setAttempt, refresh, logout, now, rearm = false })
     !rearm && needScreen && !consents.screen && "screen-capture consent",
   ].filter(Boolean);
   const ready = missing.length === 0;
+  // A reopen scheduled for later: the page waits, and Start unlocks by itself at the opening time.
+  const opensAt = attempt.assessment?.starts_at;
+  const waitingToOpen = !rearm && Boolean(opensAt) && millis(opensAt) > now;
   const lockOpen = flow.lock_open;
   const graceLeft = lockOpen ? Math.max(0, millis(lockOpen.deadline) - now) / 1000 : null;
   const enable = async (kind) => {
@@ -743,8 +748,25 @@ function ReadyPage({ attempt, setAttempt, refresh, logout, now, rearm = false })
                 )}
               </div>
             )}
+            {waitingToOpen && (
+              <div className="camera-waiting opens-later" role="status">
+                <CalendarClock size={18} />
+                <span>
+                  <b>
+                    Opens on {date(opensAt)} at {time(opensAt)}
+                  </b>
+                  {resume ? "You can resume" : "You can start"} then; this page unlocks by itself. Your time does not run while you wait.
+                </span>
+              </div>
+            )}
             <Alert>{error}</Alert>
-            <Button className="start-button" icon={rearm ? Maximize2 : ArrowRight} busy={busy === "start"} disabled={!ready || !!busy} onClick={begin}>
+            <Button
+              className="start-button"
+              icon={rearm ? Maximize2 : ArrowRight}
+              busy={busy === "start"}
+              disabled={!ready || waitingToOpen || !!busy}
+              onClick={begin}
+            >
               {rearm ? "Return to secure window" : resume ? "Resume assessment" : "Start assessment"}
             </Button>
             {!ready && (
@@ -942,12 +964,26 @@ function AptitudeRound({ attempt, setAttempt, refresh, now, watermark }) {
     [online, setOnline] = useState(navigator.onLine),
     [pulse, setPulse] = useState("");
   const queue = useRef({});
+  const questionTimer = useRef(null);
+  if (!questionTimer.current) {
+    let storage = null;
+    try {
+      storage = window.localStorage;
+    } catch {}
+    questionTimer.current = new QuestionClock({ storage, key: `walkwel-aptitude-times-${attempt.id}` });
+  }
+  // The timer's totals ride on the answer save as optional fields.
+  const withTime = (id, body) => {
+    const t = questionTimer.current.report(id);
+    return t ? { ...body, seconds: t[0], away: t[1], visits: t[2] } : body;
+  };
   const remaining = Math.max(0, (millis(flow.round_deadline) - now) / 1000);
   const overall = Math.max(0, (millis(attempt.deadline) - now) / 1000);
   const load = useCallback(async () => {
     try {
       const p = await api("/candidate/aptitude/paper");
       setPaper(p);
+      questionTimer.current.seed(Object.fromEntries(p.questions.filter((q) => Array.isArray(q.time)).map((q) => [q.id, q.time])));
       setAnswers(Object.fromEntries(p.questions.map((q) => [q.id, q.answer])));
       setMarked(Object.fromEntries(p.questions.map((q) => [q.id, q.marked])));
       setVisited(Object.fromEntries(p.questions.map((q) => [q.id, q.visited || q.answer !== null])));
@@ -976,10 +1012,15 @@ function AptitudeRound({ attempt, setAttempt, refresh, now, watermark }) {
     const items = Object.entries(queue.current);
     if (!items.length || !navigator.onLine) return;
     try {
-      await api("/candidate/aptitude/answers", {
-        method: "POST",
-        body: { answers: items.map(([question_id, item]) => ({ question_id, ...item })) },
-      });
+      const answers = items.map(([question_id, item]) => ({ question_id, ...withTime(question_id, item) }));
+      try {
+        await api("/candidate/aptitude/answers", { method: "POST", body: { answers } });
+      } catch (e) {
+        // A server from before the timer refuses the extra fields: replay the answers without them.
+        if (e.status !== 422) throw e;
+        await api("/candidate/aptitude/answers", { method: "POST", body: { answers: items.map(([question_id, item]) => ({ question_id, ...item })) } });
+      }
+      questionTimer.current.confirm(Object.fromEntries(answers.filter((a) => a.seconds !== undefined).map((a) => [a.question_id, [a.seconds, a.away, a.visits]])));
       items.forEach(([id]) => delete queue.current[id]);
       persistQueue();
       setError("");
@@ -1013,10 +1054,58 @@ function AptitudeRound({ attempt, setAttempt, refresh, now, watermark }) {
     secureContext.question = current ? `Q${current.number}` : null;
     secureContext.answered = answeredCount;
   }, [current?.id, answeredCount]);
+  // Question timer: which question is on screen, and whether the candidate is looking at it.
+  useEffect(() => {
+    questionTimer.current.show(current?.id || null);
+  }, [current?.id]);
+  useEffect(() => {
+    questionTimer.current.set({ paused: confirm || remaining <= 0 });
+  }, [confirm, remaining <= 0]);
+  useEffect(() => {
+    const c = questionTimer.current;
+    const sync = () => c.set({ visible: document.visibilityState === "visible", focused: document.hasFocus() });
+    const lock = (view) => c.set({ blocked: Boolean(view?.lock?.open) });
+    sync();
+    lock(secure.view());
+    const unsubscribe = secure.subscribe(lock);
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("focus", sync);
+    window.addEventListener("blur", sync);
+    const keep = () => c.save();
+    window.addEventListener("pagehide", keep);
+    const ticking = setInterval(() => c.tick(), 1000);
+    const keeping = setInterval(keep, 5000);
+    // Totals not yet sent with an answer save go with the next heartbeat. This stays in place after
+    // the round ends, so the heartbeat that follows still brings the last seconds.
+    secureContext.times = () => {
+      const pending = c.pending();
+      return Object.keys(pending).length ? pending : null;
+    };
+    secureContext.timesSent = (times) => c.confirm(times);
+    return () => {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("blur", sync);
+      window.removeEventListener("pagehide", keep);
+      clearInterval(ticking);
+      clearInterval(keeping);
+      c.show(null);
+      c.save();
+    };
+  }, []);
   const save = async (question, body) => {
     setSaving((s) => ({ ...s, [question.id]: "saving" }));
+    const timed = withTime(question.id, body);
     try {
-      await api(`/candidate/aptitude/answers/${question.id}`, { method: "PUT", body });
+      try {
+        await api(`/candidate/aptitude/answers/${question.id}`, { method: "PUT", body: timed });
+      } catch (e) {
+        // A server from before the timer refuses the extra fields: save the answer without them.
+        if (e.status !== 422 || timed === body) throw e;
+        await api(`/candidate/aptitude/answers/${question.id}`, { method: "PUT", body });
+      }
+      if (timed !== body) questionTimer.current.confirm({ [question.id]: [timed.seconds, timed.away, timed.visits] });
       if (queue.current[question.id]) {
         delete queue.current[question.id];
         persistQueue();
@@ -1102,7 +1191,7 @@ function AptitudeRound({ attempt, setAttempt, refresh, now, watermark }) {
     setError("");
     try {
       await flush();
-      setAttempt(await api("/candidate/rounds/aptitude/submit", { method: "POST" }));
+      setAttempt(await api("/candidate/rounds/aptitude/submit", { method: "POST", body: { times: questionTimer.current.all() } }));
       setConfirm(false);
     } catch (e) {
       setError(e.message);
