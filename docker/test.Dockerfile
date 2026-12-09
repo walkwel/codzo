@@ -8,6 +8,8 @@ COPY codzo ./codzo
 COPY problems ./problems
 COPY tests ./tests
 COPY docs ./docs
+# tests/test_question_times.py checks the proxy trust setting in the compose file.
+COPY docker-compose.yml ./
 
 ENV CODZO_PROBLEMS_DIR=/app/problems
 CMD ["python", "-m", "pytest", "-m", "not sandbox", "-q"]
