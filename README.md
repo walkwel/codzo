@@ -173,7 +173,8 @@ disable C for that problem; the other three languages support any nesting.
 | `CODZO_SANDBOX_PROBLEMS_DIR` | `/problems` | same folder inside the sandbox (stream inputs from disk); empty = send inputs inline |
 | `CODZO_MAX_PARALLEL_RUNS` | `4` | concurrent compile/run steps per judge process (match go-judge `-parallelism`) |
 | `CODZO_REVEAL_HIDDEN` | `0` | include hidden-test details in results |
-| `CODZO_SANDBOX_PARALLELISM` | `4` | (compose) go-judge `-parallelism` |
+| `CODZO_SANDBOX_PARALLELISM` | `6` | (compose) go-judge `-parallelism` |
+| `CODZO_WORKER_CONCURRENCY` | `4` | (compose) concurrently claimed evaluation jobs per worker process |
 | `CODZO_API_WORKERS` | `4` | (compose) API processes; one serves about 30 requests/s |
 | `CODZO_API_DB_POOL_SIZE` / `CODZO_API_DB_MAX_OVERFLOW` | `8` / `8` | (compose) database connections per API process; workers × (size + overflow) + 24 must stay below PostgreSQL `max_connections` |
 | `CODZO_DB_POOL_SIZE` / `CODZO_DB_MAX_OVERFLOW` | `12` / `12` | the same, for a process started outside compose |

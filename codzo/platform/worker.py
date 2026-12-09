@@ -87,7 +87,7 @@ class EvaluationWorkers:
         self.database = app.state.platform
         self.owner = uuid.uuid4().hex
         self.lease_seconds = _int_setting("CODZO_JOB_LEASE_SECONDS", 90, 15, 600)
-        self.concurrency = _int_setting("CODZO_WORKER_CONCURRENCY", 2, 1, 16)
+        self.concurrency = _int_setting("CODZO_WORKER_CONCURRENCY", 4, 1, 16)
         # Written grading is network-bound, so many concurrent requests are cheap;
         # the provider's rate limits (handled below) are the real ceiling.
         self.written_concurrency = _int_setting("CODZO_WRITTEN_WORKER_CONCURRENCY", 8, 1, 64)
