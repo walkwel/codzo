@@ -28,6 +28,14 @@ os.environ["CODZO_MEDIA_DIR"] = str(ARTIFACTS / "media")
 # The written browser spec counts provider calls exactly, so it runs with the
 # grade-after-finish policy; grading during the test is covered by pytest.
 os.environ["CODZO_WRITTEN_GRADE_DELAY_SECONDS"] = "off"
+# Email settings are entered on the Email settings page, as on a real server; the browser
+# tests point them at this local SMTP server (see /__qa__/smtp), which keeps what it
+# receives. Nothing leaves this machine.
+os.environ.setdefault("CODZO_SECRET_KEY", "qa-only-secret-key-not-for-production")
+sys.path.insert(0, str(ROOT / "tests"))
+from smtp_sink import FakeSmtpServer  # noqa: E402
+
+SMTP = FakeSmtpServer(username="qa-mailer", password="qa-smtp-password")
 
 import httpx
 from codzo.api import app
@@ -90,6 +98,24 @@ app.router.lifespan_context = test_lifespan
 @app.get("/__qa__/provider-calls")
 def provider_calls():
     return {"count": len(calls), "requests": calls}
+
+
+@app.get("/__qa__/smtp")
+def smtp_server():
+    """Where the local SMTP server listens and how to sign in (QA only)."""
+    return {"host": SMTP.host, "port": SMTP.port, "username": SMTP.username, "password": SMTP.password}
+
+
+@app.get("/__qa__/sent-mail")
+def sent_mail(to: str = ""):
+    """The emails the local SMTP server received (oldest first), optionally for one recipient."""
+    found = []
+    for message in SMTP.received():
+        if to and to.lower() not in [r.lower() for r in message.recipients]:
+            continue
+        found.append({"from": str(message["From"]), "to": str(message["To"]), "subject": str(message["Subject"]),
+                      "text": message.get_body(("plain",)).get_content(), "html": message.get_body(("html",)).get_content()})
+    return {"count": len(found), "messages": found}
 
 
 if __name__ == "__main__":

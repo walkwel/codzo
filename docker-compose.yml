@@ -27,6 +27,12 @@ x-platform-environment: &platform-environment
   CODZO_MEDIA_COMPACTION: ${CODZO_MEDIA_COMPACTION:-on}
   CODZO_MEDIA_COMPACTION_INTERVAL_MINUTES: ${CODZO_MEDIA_COMPACTION_INTERVAL_MINUTES:-15}
   CODZO_MEDIA_COMPACTION_MAX_CPU: ${CODZO_MEDIA_COMPACTION_MAX_CPU:-75}
+  # Invitation emails: the sending service and its sign-in are set on the admin's Email
+  # settings page. The server only keeps the key that encrypts the saved password, where
+  # links point, and the time zone of times in emails. See docs/deployment.md.
+  CODZO_SECRET_KEY: ${CODZO_SECRET_KEY:-}
+  CODZO_INVITE_LINK_BASE: ${CODZO_INVITE_LINK_BASE:-}
+  CODZO_MAIL_TIMEZONE: ${CODZO_MAIL_TIMEZONE:-Asia/Kolkata}
 
 services:
   # Privileged executor: never publish its port; use a dedicated judge host in production.

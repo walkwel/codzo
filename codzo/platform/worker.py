@@ -109,6 +109,7 @@ class EvaluationWorkers:
         self.tasks.extend(asyncio.create_task(self.loop(index, "written"), name=f"written-worker-{index}") for index in range(self.written_concurrency))
         self.tasks.append(asyncio.create_task(self.promoter(), name="written-promoter"))
         self.tasks.append(asyncio.create_task(self.supervise(), name="attempt-supervisor"))
+        self.tasks.append(asyncio.create_task(self.mail(), name="mail-sender"))
 
     async def stop(self):
         self.stopping = True
@@ -438,6 +439,20 @@ class EvaluationWorkers:
             except Exception:
                 logger.exception("Attempt supervisor could not complete a sweep")
             await asyncio.sleep(3)
+
+    async def mail(self):
+        """Invitation emails from the outbox (mail.MailSender: pace, retries, pause and halt)."""
+        from .mail import MailSender
+        sender = MailSender(self.database)
+        while not self.stopping:
+            try:
+                handled = await asyncio.to_thread(sender.run_once)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Email sender could not complete a run")
+                handled = 0
+            await asyncio.sleep(0.2 if handled else 2.0)
 
     async def loop(self, index, kind=None):
         idle = 0.5

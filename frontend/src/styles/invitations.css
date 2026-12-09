@@ -1,0 +1,649 @@
+/* Invite-only assessments: who can join, the invitation list upload, the
+   invitations panel and the invitation email editor. */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- who can join */
+.access-choice {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.access-option {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: #fff;
+  cursor: pointer;
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s,
+    background-color 0.2s;
+}
+.access-option:hover {
+  border-color: var(--indigo-300);
+}
+.access-option.selected {
+  border-color: var(--indigo-500);
+  background: linear-gradient(135deg, var(--indigo-50), #fff 70%);
+  box-shadow: 0 0 0 3px rgb(91 63 214 / 12%);
+}
+.access-option input {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+/* base.css sizes every input to the full width; a radio is a small control. */
+.invite-mode input[type="radio"] {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  accent-color: var(--indigo-500);
+  box-shadow: none;
+  cursor: pointer;
+}
+.access-option:has(input:focus-visible) {
+  box-shadow: var(--ring);
+}
+.access-option:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+.access-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--ink-100);
+  color: var(--ink-500);
+}
+.access-option.selected .access-icon {
+  background: var(--royal-700);
+  color: var(--gold-300);
+}
+.access-option > span:last-child {
+  display: grid;
+  gap: 3px;
+}
+.access-option b {
+  color: var(--ink-900);
+  font-family: var(--font-heading);
+  font-size: 14px;
+  font-weight: 800;
+}
+.access-option small {
+  color: var(--ink-500);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.publish-access {
+  margin-top: 20px;
+}
+.publish-access h4,
+.invite-section h4,
+.invite-test h4,
+.invite-message-preview h4 {
+  margin-bottom: 10px;
+  color: var(--ink-800);
+  font-family: var(--font-heading);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.invite-ready {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--emerald-200);
+  border-left: 4px solid var(--emerald-500);
+  border-radius: 12px;
+  background: linear-gradient(90deg, var(--emerald-50), #fff 140%);
+  color: var(--emerald-600);
+}
+.invite-ready > span {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+}
+.invite-ready b {
+  color: var(--ink-900);
+  font-family: var(--font-heading);
+  font-size: 14px;
+}
+.invite-ready small {
+  color: var(--ink-600);
+  font-size: 12.5px;
+}
+
+/* ---------------------------------------------------------------- the upload */
+.invite-upload {
+  margin-top: 12px;
+  padding: 16px;
+  border: 1px dashed var(--indigo-200);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fbfbff, #fff);
+}
+.invite-upload-pick {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.invite-upload-pick > span:nth-child(2) {
+  display: grid;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
+}
+.invite-upload-pick > span:nth-child(2) > b {
+  color: var(--ink-900);
+  font-family: var(--font-heading);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.invite-upload-pick small {
+  color: var(--ink-500);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.invite-upload-pick small b {
+  color: var(--ink-700);
+}
+.invite-upload-pick > div {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+.invite-upload-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: var(--emerald-50);
+  color: var(--emerald-600);
+}
+.invite-mode {
+  margin-top: 12px;
+  padding: 2px 14px;
+  border: 1px solid var(--ink-150);
+  border-radius: 12px;
+  background: #fff;
+}
+.invite-upload .import-preview-summary {
+  margin-top: 14px;
+}
+.invite-upload .import-errors {
+  margin-top: 14px;
+  list-style: disc;
+}
+.invite-note,
+.invite-columns {
+  margin: 8px 0 0;
+  color: var(--ink-500);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.invite-columns span + span::before {
+  content: " · ";
+  color: var(--ink-300);
+}
+.invite-preview-table {
+  max-height: 320px;
+  margin-top: 12px;
+  overflow-y: auto;
+  border: 1px solid var(--ink-150);
+  border-radius: 12px;
+  background: #fff;
+}
+.invite-preview-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-top: 0;
+}
+.invite-preview-table th,
+.invite-preview-table td {
+  padding: 9px 12px;
+  font-size: 12.5px;
+}
+/* Every cell wraps, so a long email or message never pushes the table sideways. */
+.invite-preview-table td {
+  white-space: normal;
+  vertical-align: top;
+}
+.invite-preview-table td.invite-email {
+  overflow-wrap: anywhere;
+}
+.invite-preview-table td:last-child {
+  min-width: 200px;
+}
+.invite-preview-table tr.row-bad td {
+  background: var(--rose-50);
+}
+.invite-preview-table tr.row-warn td {
+  background: var(--amber-50);
+}
+.invite-issue {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.invite-issue.bad {
+  margin-top: 0;
+  color: var(--rose-700);
+}
+.invite-issue.warn {
+  color: var(--amber-700);
+}
+.invite-email {
+  color: var(--ink-800);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+.invite-more {
+  margin: 0;
+  padding: 10px 14px;
+  color: var(--ink-500);
+  font-size: 12.5px;
+}
+.invite-upload-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+/* ---------------------------------------------------------------- the panel */
+.invite-tabs {
+  display: inline-flex;
+  margin-bottom: 20px;
+}
+.unsaved-dot {
+  width: 8px;
+  height: 8px;
+  margin-left: 7px;
+  border-radius: 50%;
+  background: var(--gold-500);
+}
+.invite-section {
+  margin-bottom: 16px;
+}
+.invite-hint {
+  margin: 10px 0 0;
+  color: var(--ink-500);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.invite-hint.warn {
+  color: var(--amber-700);
+}
+.mail-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--amber-200);
+  border-left: 4px solid var(--amber-500);
+  border-radius: 12px;
+  background: linear-gradient(90deg, var(--amber-50), #fff 150%);
+  color: var(--amber-700);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.mail-banner > svg {
+  flex-shrink: 0;
+}
+.mail-banner > span {
+  flex: 1;
+  color: var(--ink-700);
+}
+.mail-banner b {
+  color: var(--ink-900);
+}
+.mail-banner.bad {
+  border-color: var(--rose-200);
+  border-left-color: var(--rose-500);
+  background: linear-gradient(90deg, var(--rose-50), #fff 150%);
+  color: var(--rose-600);
+}
+.mail-sender {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0;
+  color: var(--ink-500);
+  font-size: 12.5px;
+}
+.mail-sender b {
+  color: var(--ink-700);
+}
+.invite-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 10px;
+}
+.invite-counts > span {
+  padding: 7px 12px;
+  border: 1px solid var(--ink-150);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink-500);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.invite-counts b {
+  margin-right: 3px;
+  color: var(--ink-900);
+  font-family: var(--font-heading);
+  font-size: 14px;
+  font-weight: 800;
+}
+.invite-counts .joined {
+  border-color: var(--indigo-100);
+  background: var(--indigo-50);
+}
+.invite-counts .joined b {
+  color: var(--indigo-600);
+}
+.invite-counts .sent b {
+  color: var(--emerald-700);
+}
+.invite-counts .sending {
+  border-color: var(--amber-200);
+  background: var(--amber-50);
+}
+.invite-counts .sending b {
+  color: var(--amber-700);
+}
+.invite-counts .failed {
+  border-color: var(--rose-200);
+  background: var(--rose-50);
+}
+.invite-counts .failed b {
+  color: var(--rose-700);
+}
+.invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0;
+}
+.invite-actions-gap {
+  flex: 1;
+}
+.invite-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 18px 0 10px;
+}
+.invite-toolbar .tabs {
+  flex-wrap: wrap;
+}
+.invite-toolbar .tabs > button {
+  padding: 7px 11px;
+  font-size: 12.5px;
+}
+.invite-toolbar .search-box {
+  width: 240px;
+}
+.invite-table {
+  max-height: 460px;
+  overflow-y: auto;
+  border: 1px solid var(--ink-150);
+  border-radius: 14px;
+}
+.invite-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-top: 0;
+}
+.invite-table td {
+  padding: 12px 14px;
+  vertical-align: top;
+}
+.invite-table td b {
+  color: var(--ink-900);
+}
+.invite-table td:first-child {
+  white-space: normal;
+  min-width: 170px;
+}
+.invite-table .table-meta.flagged {
+  max-width: 240px;
+  white-space: normal;
+}
+.invite-joined {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--indigo-600);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.invite-row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+}
+.invite-row-actions .icon-btn {
+  width: 32px;
+  height: 32px;
+}
+.invite-row-actions .icon-btn.danger:hover:not(:disabled) {
+  border-color: var(--rose-200);
+  background: var(--rose-50);
+  color: var(--rose-600);
+}
+.invite-show-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 10px;
+}
+.invite-form {
+  display: block;
+}
+
+/* ---------------------------------------------------------------- the message */
+.invite-message {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+.invite-message textarea {
+  min-height: 300px;
+  font: 13.5px/1.65 var(--font-mono);
+}
+.fill-ins {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: -6px 0 12px;
+}
+.fill-ins > span {
+  color: var(--ink-500);
+  font-size: 12px;
+  font-weight: 700;
+}
+.fill-ins > button {
+  padding: 4px 9px;
+  border: 1px solid var(--indigo-100);
+  border-radius: 999px;
+  background: var(--indigo-50);
+  color: var(--indigo-600);
+  font: 600 11.5px/1.4 var(--font-mono);
+}
+.fill-ins > button:hover:not(:disabled) {
+  border-color: var(--indigo-300);
+  background: #fff;
+}
+.invite-message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.invite-message-actions .btn {
+  flex-shrink: 0;
+}
+.unsaved {
+  margin-right: auto;
+  white-space: nowrap;
+  color: var(--gold-700);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.invite-test {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--ink-100);
+}
+.invite-test > p {
+  margin: -4px 0 10px;
+  color: var(--ink-500);
+  font-size: 12.5px;
+}
+.invite-test > div {
+  display: flex;
+  gap: 8px;
+}
+.invite-test > div > input {
+  flex: 1;
+  min-width: 0;
+}
+.invite-tests {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.invite-tests li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--ink-700);
+  font-size: 12.5px;
+}
+.invite-tests small {
+  color: var(--ink-500);
+}
+.invite-message-preview {
+  position: sticky;
+  top: 0;
+}
+.mail-preview {
+  overflow: hidden;
+  border: 1px solid var(--ink-150);
+  border-radius: 14px;
+  background: #f5f4fa;
+}
+.mail-preview dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  margin: 0;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--ink-150);
+  background: #fff;
+  font-size: 12.5px;
+}
+.mail-preview dt {
+  color: var(--ink-500);
+  font-weight: 700;
+}
+.mail-preview dd {
+  margin: 0;
+  color: var(--ink-800);
+  overflow-wrap: anywhere;
+}
+.mail-preview-body {
+  max-height: 520px;
+  overflow-y: auto;
+  padding: 16px;
+}
+.mail-preview-body > div {
+  overflow-wrap: anywhere;
+}
+.mail-preview .invite-hint {
+  margin: 0;
+  padding: 0 16px 14px;
+}
+
+/* ---------------------------------------------------------------- assessment cards */
+.round-chip.invite {
+  background: var(--royal-700);
+  color: var(--gold-200);
+}
+.assessment-card-bottom .icon-btn.invitations-button {
+  width: 38px;
+  height: 38px;
+  border-color: var(--indigo-100);
+  background: #fff;
+  color: var(--indigo-600);
+}
+.assessment-card-bottom .icon-btn.invitations-button:hover:not(:disabled) {
+  border-color: var(--indigo-200);
+  background: var(--indigo-50);
+}
+
+@media (max-width: 900px) {
+  .invite-message {
+    grid-template-columns: 1fr;
+  }
+  .invite-message-preview {
+    position: static;
+  }
+}
+@media (max-width: 640px) {
+  .access-choice {
+    grid-template-columns: 1fr;
+  }
+  .invite-upload-pick {
+    flex-wrap: wrap;
+  }
+  .invite-upload-pick > div {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .invite-toolbar .search-box {
+    width: 100%;
+  }
+}

@@ -40,6 +40,8 @@ from .platform.database import Database
 from .platform.security import bootstrap, require_admin, validate_origin
 from .platform.router import router as platform_router
 from .platform.aptitude import router as aptitude_router
+from .platform.invitations import router as invitations_router
+from .platform.mail_settings import router as mail_settings_router
 from .platform.proctoring import router as proctoring_router
 from .platform.problem_studio import router as problem_studio_router
 from .platform.media_compaction import MediaCompactor, router as media_compaction_router
@@ -83,6 +85,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Walkwel Technology Assessments", version=__version__, lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
+# Before the platform router: its POST /admin/assessments/{id}/{action} (publish, close,
+# archive) would otherwise capture POST /admin/assessments/{id}/invitations.
+app.include_router(invitations_router)
+app.include_router(mail_settings_router)
 app.include_router(platform_router)
 app.include_router(aptitude_router)
 app.include_router(proctoring_router)
@@ -100,6 +106,8 @@ def body_limit(path: str) -> int:
         return 8 * 1024 * 1024
     if path.startswith("/api/platform/admin/aptitude/questions"):
         return 1024 * 1024  # questions may carry a figure image
+    if path.startswith("/api/platform/admin/assessments/") and path.endswith(("/invitations/preview", "/invitations/import")):
+        return 2 * 1024 * 1024  # an invitation list (2,000 students, UTF-16 at worst)
     return 256 * 1024
 
 

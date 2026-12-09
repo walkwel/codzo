@@ -17,6 +17,8 @@ dependencies = [
     "psycopg[binary]>=3.1,<4",
     # Background compression of proctoring snapshots (JPEG re-encoding).
     "Pillow>=10.0,<13",
+    # Encrypts the email password and client secret saved on the Email settings page.
+    "cryptography>=42,<60",
 ]
 
 [project.optional-dependencies]

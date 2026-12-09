@@ -61,6 +61,11 @@ class Assessment(Base):
     rounds: Mapped[dict] = mapped_column(JSON, default=dict)
     proctoring: Mapped[dict] = mapped_column(JSON, default=dict)
     ready_page: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Who can join: "open" (anyone with the code) or "invite_only" (emails on the
+    # assessment's invitation list). Additive: older releases ignore both columns.
+    access: Mapped[str] = mapped_column(String(16), default="open", server_default="open")
+    # The invitation email ({"subject", "body"}); empty means the default message.
+    invitation_message: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class Candidate(Base):
@@ -265,6 +270,84 @@ class CameraExemption(Base):
     created_at: Mapped[float] = mapped_column(Float, default=now)
 
 
+class Invitation(Base):
+    """A student on an assessment's invitation list, keyed by email (stored lowercased).
+
+    ``email_status`` mirrors the latest invitation email: not_sent, queued, sent or failed.
+    ``candidate_id`` is set when the student joins with this email."""
+    __tablename__ = "platform_invitations"
+    __table_args__ = (UniqueConstraint("assessment_id", "email"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    assessment_id: Mapped[str] = mapped_column(ForeignKey("platform_assessments.id"), index=True)
+    email: Mapped[str] = mapped_column(String(254))
+    name: Mapped[str] = mapped_column(String(120))
+    roll_number: Mapped[str] = mapped_column(String(80), default="")
+    course: Mapped[str] = mapped_column(String(120), default="")
+    candidate_id: Mapped[str | None] = mapped_column(ForeignKey("platform_candidates.id"), nullable=True, index=True)
+    joined_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    email_status: Mapped[str] = mapped_column(String(12), default="not_sent")
+    email_error: Mapped[str] = mapped_column(Text, default="")
+    email_sent_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    emails_sent: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[str] = mapped_column(String(32), default="")
+    created_at: Mapped[float] = mapped_column(Float, default=now)
+    updated_at: Mapped[float] = mapped_column(Float, default=now)
+
+
+class OutboundEmail(Base):
+    """One queued email (the outbox), sent by the worker at a shared per-minute pace.
+
+    The message is rendered when it is queued, so later template edits never change an
+    email already on its way. status: queued, sending, sent, failed or cancelled."""
+    __tablename__ = "platform_outbound_emails"
+    __table_args__ = (Index("ix_platform_outbound_emails_due", "status", "next_attempt_at"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    kind: Mapped[str] = mapped_column(String(16), default="invitation")  # invitation | test
+    assessment_id: Mapped[str | None] = mapped_column(ForeignKey("platform_assessments.id"), nullable=True, index=True)
+    invitation_id: Mapped[str | None] = mapped_column(ForeignKey("platform_invitations.id"), nullable=True, index=True)
+    to_address: Mapped[str] = mapped_column(String(254))
+    to_name: Mapped[str] = mapped_column(String(120), default="")
+    subject: Mapped[str] = mapped_column(String(300))
+    text_body: Mapped[str] = mapped_column(Text)
+    html_body: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(12), default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[float] = mapped_column(Float, default=now)
+    lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lease_until: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(32), default="")
+    created_at: Mapped[float] = mapped_column(Float, default=now)
+    sent_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class MailSettings(Base):
+    """The email settings administrators manage on the Email settings page (one row,
+    id "default"); the worker reads them before each batch, so a change needs no restart.
+
+    smtp_password and client_secret are stored sealed (secret_box) and never sent to a
+    browser. ``version`` counts saves, so two administrators editing at once can't
+    overwrite each other unawares."""
+    __tablename__ = "platform_mail_settings"
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default="default")
+    provider: Mapped[str] = mapped_column(String(16), default="")  # "" (off) | smtp | microsoft365
+    sender: Mapped[str] = mapped_column(String(254), default="")
+    sender_name: Mapped[str] = mapped_column(String(120), default="")
+    reply_to: Mapped[str] = mapped_column(String(254), default="")
+    per_minute: Mapped[int] = mapped_column(Integer, default=30)
+    smtp_host: Mapped[str] = mapped_column(String(253), default="")
+    smtp_port: Mapped[int] = mapped_column(Integer, default=587)
+    smtp_security: Mapped[str] = mapped_column(String(10), default="starttls")
+    smtp_username: Mapped[str] = mapped_column(String(254), default="")
+    smtp_password: Mapped[str] = mapped_column(Text, default="")
+    tenant_id: Mapped[str] = mapped_column(String(100), default="")
+    client_id: Mapped[str] = mapped_column(String(100), default="")
+    client_secret: Mapped[str] = mapped_column(Text, default="")
+    version: Mapped[int] = mapped_column(Integer, default=0)
+    updated_by: Mapped[str] = mapped_column(String(32), default="")
+    updated_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
 class ResumeRequest(Base):
     __tablename__ = "platform_resume_requests"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
@@ -439,7 +522,10 @@ class Database:
             # create_all above; existing tables only gain nullable/defaulted columns.
             additions = {
                 "platform_assessments": {"rounds": "JSON NOT NULL DEFAULT '{}'", "proctoring": "JSON NOT NULL DEFAULT '{}'",
-                                         "ready_page": "JSON NOT NULL DEFAULT '{}'"},
+                                         "ready_page": "JSON NOT NULL DEFAULT '{}'",
+                                         # Invitation lists (additive: older releases ignore them and keep codes open).
+                                         "access": "VARCHAR(16) NOT NULL DEFAULT 'open'",
+                                         "invitation_message": "JSON NOT NULL DEFAULT '{}'"},
                 # Candidate contact details: additive and defaulted, so older releases simply ignore them.
                 "platform_candidates": {"joined_at": "FLOAT", "attempt_state": "JSON",
                                         "phone": "VARCHAR(32) NOT NULL DEFAULT ''", "email": "VARCHAR(254) NOT NULL DEFAULT ''"},

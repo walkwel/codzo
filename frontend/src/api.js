@@ -35,8 +35,11 @@ function sebHeaders() {
 }
 export const insideSafeExamBrowser = () =>
   Boolean(window.SafeExamBrowser) || /\bSEB\//.test(navigator.userAgent);
+// A file (an uploaded CSV) is sent as it is; anything else as JSON.
+const rawBody = (body) => body instanceof Blob || body instanceof ArrayBuffer;
 export async function api(path, options = {}) {
   let response;
+  const raw = rawBody(options.body);
   try {
     response = await fetch("/api/platform" + path, {
       credentials: "same-origin",
@@ -45,11 +48,13 @@ export async function api(path, options = {}) {
         options.signal ||
         (options.keepalive ? undefined : AbortSignal.timeout(30_000)),
       headers: {
-        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(options.body
+          ? { "Content-Type": raw ? "application/octet-stream" : "application/json" }
+          : {}),
         ...sebHeaders(),
         ...options.headers,
       },
-      body: options.body ? JSON.stringify(options.body) : undefined,
+      body: options.body ? (raw ? options.body : JSON.stringify(options.body)) : undefined,
     });
   } catch (error) {
     throw new ApiError(

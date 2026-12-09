@@ -178,6 +178,7 @@ disable C for that problem; the other three languages support any nesting.
 | `CODZO_API_DB_POOL_SIZE` / `CODZO_API_DB_MAX_OVERFLOW` | `8` / `8` | (compose) database connections per API process; workers × (size + overflow) + 24 must stay below PostgreSQL `max_connections` |
 | `CODZO_DB_POOL_SIZE` / `CODZO_DB_MAX_OVERFLOW` | `12` / `12` | the same, for a process started outside compose |
 | `CODZO_API_PORT` | `8077` | (compose) host port for the frontend (legacy variable name) |
+| `CODZO_SECRET_KEY` | empty | encrypts the email password or client secret saved on the admin's **Email settings** page (where invitation emails are set up); see [docs/deployment.md](docs/deployment.md#invite-only-assessments-and-invitation-emails) |
 
 ## Production notes
 

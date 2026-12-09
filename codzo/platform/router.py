@@ -26,8 +26,9 @@ from ..problems import Problem
 from . import attempts as lifecycle
 from .attempts import activate_written, candidate_status  # re-exported for workers and tests
 from .database import (Admin, AptitudeAnswer, AptitudeQuestion, AptitudeSnapshot, Assessment, Audit, CameraExemption, Candidate,
-                       CandidateMessage, Draft, ImportedProblem, IntegrityEvent, LoginSession, Presence, ProblemEdit, ProblemSnapshot,
-                       ProblemState, ProctorMedia, ResponseChoice, ResumeRequest, Submission, now)
+                       CandidateMessage, Draft, ImportedProblem, IntegrityEvent, Invitation, LoginSession, OutboundEmail, Presence,
+                       ProblemEdit, ProblemSnapshot, ProblemState, ProctorMedia, ResponseChoice, ResumeRequest, Submission, now)
+from .invite_csv import normal_email
 from .security import (COOKIE, hash_password, identity, require_admin, require_candidate, require_safe_exam_browser, set_session,
                        throttle, verify_password)
 
@@ -439,6 +440,8 @@ def assessment_dict(db, assessment: Assessment) -> dict:
             "rounds": rounds, "proctoring": assessment.proctoring or {}, "ready_page": assessment.ready_page or {},
             "round_plan": [{"key": r["key"], "title": r["title"], "duration_minutes": r["duration"] // 60} for r in lifecycle.round_plan(assessment)],
             "candidate_count": db.scalar(select(func.count()).select_from(Candidate).where(Candidate.assessment_id == assessment.id)),
+            "access": assessment.access or "open",
+            "invited_count": db.scalar(select(func.count()).select_from(Invitation).where(Invitation.assessment_id == assessment.id)),
             "total_points": round(max(totals, default=0), 2)}
 
 
@@ -978,8 +981,14 @@ def assessment_reopen(request: Request, assessment_id: str, body: ReopenAssessme
         return {**assessment_dict(db, a), "resumed": resumed}
 
 
+class PublishBody(StrictModel):
+    # Who can join. Omitted (older clients): keep the assessment's current setting.
+    access: Literal["open", "invite_only"] | None = None
+
+
 @router.post("/admin/assessments/{assessment_id}/{action}")
-def assessment_transition(request: Request, assessment_id: str, action: Literal["publish", "close", "archive"], actor=Depends(require_admin)):
+def assessment_transition(request: Request, assessment_id: str, action: Literal["publish", "close", "archive"],
+                          body: PublishBody | None = None, actor=Depends(require_admin)):
     with request.app.state.platform.sessions.begin() as db:
         if request.app.state.platform.is_sqlite:
             db.execute(text("BEGIN IMMEDIATE"))
@@ -989,6 +998,10 @@ def assessment_transition(request: Request, assessment_id: str, action: Literal[
         if action == "publish":
             if a.status != "draft":
                 raise HTTPException(409, "Only draft assessments can be published")
+            access = (body.access if body and body.access else None) or a.access or "open"
+            if access == "invite_only" and not db.scalar(select(func.count()).select_from(Invitation).where(Invitation.assessment_id == a.id)):
+                raise HTTPException(422, "Add at least one student to the invitation list before publishing an invite-only assessment")
+            a.access = access
             coding = coding_enabled(a)
             if not a.sets:
                 raise HTTPException(422, "Add at least one question set before publication")
@@ -1036,7 +1049,8 @@ def assessment_transition(request: Request, assessment_id: str, action: Literal[
                 raise HTTPException(409, "Close this assessment before archiving it")
             a.status = "archived"
         a.revision += 1
-        audit(db, actor, f"assessment.{action}", a.id)
+        audit(db, actor, f"assessment.{action}", a.id, ("invite only" if a.access == "invite_only" else "anyone with the code")
+                                                       if action == "publish" else "")
         return assessment_dict(db, a)
 
 
@@ -1075,6 +1089,9 @@ def assessment_delete(request: Request, assessment_id: str, background: Backgrou
         for model in (Draft, IntegrityEvent, AptitudeAnswer, Presence, ResumeRequest, CandidateMessage):
             db.execute(delete(model).where(model.candidate_id.in_(mine)))
         db.execute(delete(LoginSession).where(LoginSession.role == "candidate", LoginSession.subject_id.in_(mine)))
+        # The invitation list and its emails (they point at candidates, so they go first).
+        db.execute(delete(OutboundEmail).where(OutboundEmail.assessment_id == a.id))
+        db.execute(delete(Invitation).where(Invitation.assessment_id == a.id))
         db.execute(delete(Candidate).where(Candidate.assessment_id == a.id))
         for model in (AptitudeSnapshot, ProblemSnapshot, CameraExemption):
             db.execute(delete(model).where(model.assessment_id == a.id))
@@ -1239,12 +1256,36 @@ def join_lock(db, join_code: str) -> Assessment | None:
     return a if a and a.join_code == join_code else None
 
 
+class _NotInvited(Exception):
+    """Raised inside the join transaction; answered after it, once the miss is counted."""
+
+
+def email_refusal(status: int, message: str) -> HTTPException:
+    """A refusal shown beside the sign-in form's email field (same shape as a validation error)."""
+    return HTTPException(status, [{"type": "email", "loc": ["body", "email"], "msg": message}])
+
+
+NOT_INVITED = ("This email address isn't on the invitation list for this assessment. Use the email address "
+               "your invitation was sent to, or contact your placement coordinator.")
+
+
 @router.post("/candidate/join")
 def candidate_join(request: Request, response: Response, body: Join):
     throttle(request, "candidate_join", 1200, 60)
     throttle(request, "join_credential_" + hashlib.sha256(f"{body.join_code.upper()}:{body.roll_number.upper()}".encode()).hexdigest(), 12, 300)
     database = request.app.state.platform
     pin_hash = hash_password(body.pin)  # keep CPU work outside the allocation lock
+    email = normal_email(body.email)  # exactly as invitation lists store it
+    try:
+        return _join(request, response, body, database, pin_hash, email)
+    except _NotInvited:
+        # Count misses per code and client IP, so a script cannot probe the list one email at a
+        # time. Generous: a whole lab often shares one public IP, and typos cluster at the start.
+        throttle(request, "invite_miss_" + body.join_code.upper(), 300, 600)
+        raise email_refusal(403, NOT_INVITED) from None
+
+
+def _join(request: Request, response: Response, body: Join, database, pin_hash: str, email: str):
     with database.sessions.begin() as db:
         if database.is_sqlite:
             db.execute(text("BEGIN IMMEDIATE"))
@@ -1252,11 +1293,15 @@ def candidate_join(request: Request, response: Response, body: Join):
         if not a:
             raise HTTPException(404, "This assessment code was not found")
         require_safe_exam_browser(request, (a.proctoring or {}).get("seb_config_key") or "")
+        invite_only = (a.access or "open") == "invite_only"
         roll = body.roll_number.upper().strip()
         c = db.scalar(select(Candidate).where(Candidate.assessment_id == a.id, Candidate.roll_number == roll))
         if c:
             if body.pin and not verify_password(body.pin, c.pin_hash):
                 raise HTTPException(401, "This roll number is already registered. Contact your assessment coordinator to resume.")
+            if invite_only and c.email and normal_email(c.email) != email:
+                raise email_refusal(403, "This roll number joined with a different email address. Use the email address "
+                                         "your invitation was sent to.")
             # Attempts that began before contact details were collected pick them up when the
             # candidate signs in again. Details already on file are never overwritten here.
             if not c.phone:
@@ -1266,6 +1311,13 @@ def candidate_join(request: Request, response: Response, body: Join):
         else:
             if a.status != "published":
                 raise HTTPException(409, "This assessment is not accepting candidates")
+            invitation = db.scalar(select(Invitation).where(Invitation.assessment_id == a.id, Invitation.email == email))
+            if invite_only:
+                if invitation is None:
+                    raise _NotInvited()
+                if invitation.candidate_id:
+                    raise email_refusal(409, "This email address has already joined this assessment with another roll number. "
+                                             "Sign in with that roll number to continue, or contact your placement coordinator.")
             timestamp = now()
             if a.starts_at and timestamp < a.starts_at:
                 raise HTTPException(409, "This assessment has not opened yet")
@@ -1285,6 +1337,9 @@ def candidate_join(request: Request, response: Response, body: Join):
                               pin_hash=pin_hash, set_name=secrets.choice(options), started_at=timestamp, deadline=deadline, joined_at=timestamp)
             db.add(c)
             db.flush()
+            if invitation is not None and not invitation.candidate_id:
+                # Shown as "Joined" on the list; with invite-only access it also uses up this email.
+                invitation.candidate_id, invitation.joined_at = c.id, timestamp
             allowance = db.scalar(select(CameraExemption).where(CameraExemption.assessment_id == a.id, CameraExemption.roll_number == roll))
             if allowance and c.attempt_state is not None:
                 # Allowed in advance to start without a camera (a lab row without webcams).

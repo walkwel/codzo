@@ -72,12 +72,19 @@ export default function App() {
   return <Entry onLogin={refresh} connectionError={error} />;
 }
 
+// An invitation link (/?code=ABC123) fills in the assessment code. Only the
+// characters a code can hold are kept, so a mangled link cannot inject anything.
+function linkedCode() {
+  const code = new URLSearchParams(location.search).get("code") || "";
+  return code.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32).toUpperCase();
+}
+
 function Entry({ onLogin, connectionError }) {
   const mode = isAdminPath() ? "admin" : "candidate";
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const [form, setForm] = useState({
-    join_code: "",
+    join_code: mode === "candidate" ? linkedCode() : "",
     roll_number: "",
     name: "",
     course: "",

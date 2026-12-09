@@ -12,4 +12,6 @@
 @import "./styles/monitor.css";
 @import "./styles/workflow.css";
 @import "./styles/studio.css";
+@import "./styles/invitations.css";
+@import "./styles/email-settings.css";
 @import "./styles/responsive.css";

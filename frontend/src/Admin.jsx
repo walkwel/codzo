@@ -29,7 +29,9 @@ import {
   LayoutDashboard,
   Layers3,
   ListFilter,
+  LockKeyhole,
   LogOut,
+  Mail,
   Menu,
   MoreHorizontal,
   Plus,
@@ -51,7 +53,9 @@ import {
 import { api, date, time, langNames, downloadJSON, localInput } from "./api";
 import { LoadEmpty, STATUS_LABELS, SearchBox, markdownHtml, plural, statusLabel, useData } from "./admin/common";
 import AssessmentEditor from "./admin/AssessmentEditor";
+import { InvitationsPanel, PublishAccess } from "./admin/Invitations";
 import AptitudeBank from "./admin/AptitudeBank";
+import EmailSettings from "./admin/EmailSettings";
 import Monitor from "./admin/Monitor";
 import {
   Alert,
@@ -80,6 +84,7 @@ const navItems = [
   { id: "problems", label: "Coding test library", icon: Code2 },
   { id: "candidates", label: "Candidates", icon: Users },
   { id: "reports", label: "Reports & insights", icon: BarChart3 },
+  { id: "email", label: "Email settings", icon: Mail },
 ];
 export default function Admin({ session, logout }) {
   const [page, setPage] = useState("overview"),
@@ -206,6 +211,7 @@ export default function Admin({ session, logout }) {
               onCreate={() => setCreate({})}
               onEdit={setCreate}
               onMonitor={(id) => navigate("monitor", id)}
+              onEmailSettings={() => navigate("email")}
             />
           ) : page === "monitor" ? (
             <Monitor key={monitorTarget} initialAssessment={monitorTarget} />
@@ -215,6 +221,8 @@ export default function Admin({ session, logout }) {
             <Problems />
           ) : page === "candidates" || page === "reports" ? (
             <Candidates key={page} reports={page === "reports"} />
+          ) : page === "email" ? (
+            <EmailSettings />
           ) : (
             <Guide />
           )}
@@ -473,7 +481,7 @@ function Overview({ navigate, onCreate }) {
   );
 }
 
-function Assessments({ onCreate, onEdit, onMonitor }) {
+function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
   const { data, error, loading, reload } = useData("/admin/assessments");
   const [search, setSearch] = useState(""),
     [filter, setFilter] = useState("all"),
@@ -485,7 +493,21 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
     [understood, setUnderstood] = useState(false),
     // Reopening: the closing time field (datetime-local), and what happened afterwards.
     [reopenEnds, setReopenEnds] = useState(""),
-    [notice, setNotice] = useState("");
+    [notice, setNotice] = useState(""),
+    // Publishing: who can join, and how many students the invitation list has.
+    [access, setAccess] = useState("open"),
+    [invited, setInvited] = useState(0),
+    // The assessment whose invitations panel is open.
+    [panel, setPanel] = useState(null);
+  const askToPublish = (a) => {
+    setActionError("");
+    setNotice("");
+    setAccess(a.access || "open");
+    setInvited(a.invited_count || 0);
+    setConfirm({ a, action: "publish" });
+  };
+  const publishing = confirm?.action === "publish";
+  const needsList = publishing && access === "invite_only" && !invited;
   const askToReopen = (a) => {
     setActionError("");
     setNotice("");
@@ -512,9 +534,15 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
         {
           method: deleting ? "DELETE" : "POST",
           // Reopen sends a closing time only when it was changed (or had to be).
-          body: reopening ? { ends_at: reopenEnds && reopenEnds !== confirm.endsInitial ? new Date(reopenEnds).toISOString() : null } : undefined,
+          body: reopening
+            ? { ends_at: reopenEnds && reopenEnds !== confirm.endsInitial ? new Date(reopenEnds).toISOString() : null }
+            : publishing
+              ? { access }
+              : undefined,
         },
       );
+      // An invite-only assessment goes straight to its invitations, to send the emails.
+      if (publishing && access === "invite_only") setPanel(confirm.a.id);
       if (reopening) {
         setNotice(
           `“${confirm.a.title}” is open again with access code ${confirm.a.join_code}.` +
@@ -589,9 +617,9 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
                 {a.description ||
                   "A new opportunity to discover great problem solvers."}
               </p>
-              {a.round_plan?.length > 0 && (
+              {(a.round_plan?.length > 0 || a.access === "invite_only") && (
                 <div className="round-chips">
-                  {a.round_plan.map((r, index) => (
+                  {(a.round_plan || []).map((r, index) => (
                     <span key={r.key} className={`round-chip ${r.key}`}>
                       {r.key === "aptitude" ? <Brain size={13} /> : <Code2 size={13} />}
                       {index + 1}. {r.title} · {r.duration_minutes}m
@@ -600,6 +628,11 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
                   {a.proctoring?.lockdown && (
                     <span className="round-chip secure">
                       <ShieldCheck size={13} /> Secure window
+                    </span>
+                  )}
+                  {a.access === "invite_only" && (
+                    <span className="round-chip invite">
+                      <LockKeyhole size={13} /> Invite only · {a.invited_count || 0} invited
                     </span>
                   )}
                 </div>
@@ -651,13 +684,7 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
                       <Button variant="ghost" onClick={() => onEdit(a)}>
                         Edit
                       </Button>
-                      <Button
-                        variant="secondary"
-                        onClick={() => {
-                          setActionError("");
-                          setConfirm({ a, action: "publish" });
-                        }}
-                      >
+                      <Button variant="secondary" onClick={() => askToPublish(a)}>
                         Publish <ArrowUpRight size={14} />
                       </Button>
                     </>
@@ -694,6 +721,17 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
                       </Button>
                     </>
                   ) : null}
+                  <button
+                    className="icon-btn invitations-button"
+                    aria-label={`Invitations for ${a.title}`}
+                    title="Invitations"
+                    onClick={() => {
+                      setNotice("");
+                      setPanel(a.id);
+                    }}
+                  >
+                    <Mail size={16} />
+                  </button>
                   <button
                     className="icon-btn delete-assessment"
                     aria-label={`Delete ${a.title}`}
@@ -738,6 +776,7 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
         <Modal
           title={`${confirm.action[0].toUpperCase() + confirm.action.slice(1)} assessment`}
           onClose={() => setConfirm(null)}
+          wide={publishing && access === "invite_only"}
         >
           <p className="modal-copy">
             {deleting
@@ -746,7 +785,7 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
                   : "This permanently deletes the assessment and its settings. It cannot be undone.") +
                 (confirm.a.status === "published" ? " Its access code stops working immediately." : "")
               : confirm.action === "publish"
-                ? "Publishing freezes the problems, scoring, and sets. Candidates can join using the access code."
+                ? `Publishing freezes the problems, scoring, and sets. ${access === "invite_only" ? "Only students on the invitation list can join, using the access code or their invitation link." : "Candidates can join using the access code."}`
                 : confirm.action === "close"
                   ? "This will stop candidates from making further changes. Submissions already in the queue will still be evaluated."
                   : reopening
@@ -775,6 +814,18 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
               />
             </Field>
             </div>
+          )}
+          {publishing && (
+            <PublishAccess
+              assessmentId={confirm.a.id}
+              access={access}
+              onAccess={setAccess}
+              invited={invited}
+              onListSaved={(result) => {
+                setInvited(result.list_size);
+                reload();
+              }}
+            />
           )}
           {confirm.action === "publish" && confirm.a.allow_written && (
             <div className="info-note">
@@ -820,7 +871,7 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
                 Delete permanently
               </Button>
             ) : (
-              <Button busy={busy} disabled={closingTimePassed && !reopenEnds} onClick={action}>
+              <Button busy={busy} disabled={(closingTimePassed && !reopenEnds) || needsList} onClick={action}>
                 {confirm.action === "publish"
                   ? "Publish assessment"
                   : confirm.action === "close"
@@ -832,6 +883,17 @@ function Assessments({ onCreate, onEdit, onMonitor }) {
             )}
           </div>
         </Modal>
+      )}
+      {panel && (
+        <InvitationsPanel
+          assessmentId={panel}
+          onClose={() => setPanel(null)}
+          onChanged={reload}
+          onEmailSettings={() => {
+            setPanel(null);
+            onEmailSettings();
+          }}
+        />
       )}
     </>
   );

@@ -156,6 +156,53 @@ Tune worker concurrency, sandbox parallelism and per-process run concurrency sep
 
 Do a campus rehearsal using the real problem bank and language mix before a hiring round. Test browser refresh, expired sessions, unexpected disconnects, final-minute submissions, a restarted worker, and a full database restore. Review source/imported expected outputs independently. An admission identifier plus assessment access code is an enrollment flow; it is not institutional identity verification. Validate candidates against your roster and share enrollment/rejoin credentials privately.
 
+### Invite-only assessments and invitation emails
+
+When publishing an assessment, choose who can join: **Anyone with the code** (as before) or **Invite only**. An invite-only assessment needs an invitation list, uploaded as a CSV with the columns Name, Roll No, Email and Course (Excel: File → Save As → CSV UTF-8; the parser also reads ANSI and UTF-16 files, `;`/tab separators and title rows above the header). Every row is checked in a preview before anything is saved: invalid or doubled emails, an email listed twice with different details, roll numbers Excel turned into `2.1E+11`, and extra columns are shown per line, and rows with problems can be skipped. The list can be replaced or added to later, and edited one student at a time, from **Invitations** on the assessment card.
+
+Email is the key. On an invite-only assessment a new attempt needs an email on the list (compared without case or spaces), and each email starts one attempt; a student who returns with the same roll number continues as before. Anyone else sees "use the email address your invitation was sent to" under the email field. Switching an assessment back to **Anyone with the code** takes effect immediately.
+
+Invitation emails are queued in the database and sent by the **worker** service, at the pace set on the Email settings page (shared by every worker) and spread evenly (at 30 a minute, 5 every 10 seconds), so 250 students take about 9 minutes. Each email is filled in when it is queued, so later edits to the message apply only to emails sent after them. A temporary failure is retried up to 6 times (after 30 s, 1, 2, 5 and 10 minutes); an address the mail server rejects is marked **Failed** with the reason, and **Retry failed** sends those again. A rate limit or quota pauses sending until it clears. Wrong credentials, a sender the account may not send as, or a missing permission **halt** sending for everyone until the email settings are fixed and saved (saving changed settings clears the halt) or an administrator presses **Try again**. Queued emails survive restarts. The panel shows each student's email status and whether they have joined; **Send a test** sends the current message to any address.
+
+#### Email settings (admin panel)
+
+The placement team sets up email in the admin workspace under **Email settings**; nothing about the sending service is kept in `.env`. Saved settings apply to the next email (the worker reads them before each batch), so no restart is needed.
+
+- **Sending service**: Off, SMTP or Microsoft 365. Off stops all emails; invitation lists and the join check still work.
+- **Sender**: display name (default `Talent by Walkwel`), sender address (a mailbox the account may send as), an optional reply-to address, and **emails a minute** (1–600; Microsoft 365 allows 30 a minute per mailbox).
+- **SMTP**: server name, port, security (STARTTLS on 587, SSL/TLS on 465, or none for a relay on your own network), username and password (both, or neither for a relay without sign-in). Quick fills set the server for Microsoft 365, Google Workspace and Brevo, with what each sign-in needs.
+- **Microsoft 365**: Directory (tenant) ID, Application (client) ID and client secret of an app registration (below).
+
+Every setting is checked when saving, with the reason beside it. **Test connection** signs in with the settings on the form (saved or not) and sends nothing; **Send a test email** sends a short message with the saved settings through the worker and shows whether the mail service accepted it. The status card shows whether sending is ready, paused or stopped, and whether the worker's email sender is running.
+
+Passwords and client secrets are write-only: after saving, the page shows only that one is saved; leaving the box empty keeps it, and typing replaces it. They are encrypted in the database with `CODZO_SECRET_KEY` (Fernet: AES with an HMAC check), so a database backup alone does not reveal them. Set the key once per server in `.env` (the API and worker both read it) to a long random value:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Keep the key with the server's other secrets. Without it, the page says passwords are stored unencrypted; after setting it, save the email settings once to encrypt them. If the key is lost or changed, the saved password can no longer be read: the page asks for it again. To change the key, set `CODZO_SECRET_KEY=new-key,old-key`, save the email settings once (every save encrypts with the first key), then remove the old key. Each save is written to the audit log as `mail.settings`, naming the settings that changed (never a password); two administrators editing at once cannot overwrite each other (the second save is refused with a prompt to reload).
+
+Two email-related settings stay in `.env`, since they belong to the server rather than the mail service:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `CODZO_SECRET_KEY` | empty (secrets stored unencrypted) | Encrypts the saved email password or client secret (above). |
+| `CODZO_INVITE_LINK_BASE` | first `https://` origin in `CODZO_PUBLIC_ORIGIN` | The link in emails is `<base>/?code=CODE`, which opens the join page with the code filled in. |
+| `CODZO_MAIL_TIMEZONE` | `Asia/Kolkata` | Time zone of the opening/closing times in emails (an IANA name, or an offset such as `+05:30`). |
+
+**Microsoft 365** sends through Microsoft Graph with an app registration (no user password is stored). Microsoft is retiring password (basic) authentication for SMTP AUTH in Exchange Online, so choose **Microsoft 365** rather than SMTP with `smtp.office365.com` for a Microsoft 365 mailbox.
+
+1. In the Microsoft Entra admin center, open **App registrations → New registration** (single tenant). Copy the **Directory (tenant) ID** and **Application (client) ID** into the Email settings page.
+2. Under **Certificates & secrets**, add a client secret and copy its **Value** into **Client secret**. Note when it expires and replace it before then; an expired secret halts sending with a sign-in error until the new one is saved.
+3. Under **API permissions**, add **Microsoft Graph → Application permissions → Mail.Send**, then **Grant admin consent**.
+4. Limit the app to the sending mailbox (Exchange Online RBAC for Applications, or an application access policy). Without this, Mail.Send lets the app send as any mailbox in the tenant.
+5. Set the sender address to that mailbox (a user or shared mailbox). Exchange Online accepts about 30 messages a minute and 10,000 recipients a day per mailbox, so keep **emails a minute** at 30.
+
+**SMTP** works with any provider that offers it (Google Workspace with an app password: `smtp.gmail.com`, port 587; Brevo with an SMTP key: `smtp-relay.brevo.com`, port 587; a college relay; Amazon SES; Zoho). Check the provider's daily sending limit against the batch size (Brevo's free plan, for example, sends 300 emails a day).
+
+Deliverability: the sender's domain should publish SPF and DKIM (and ideally DMARC) records that cover the provider, or invitations may land in spam. Send a test to a Gmail and an Outlook address before the first batch, and ask students to check their spam folder. The worker needs outbound access to the mail server (port 587/465, or HTTPS for Microsoft Graph); in Compose it is on the `grading` network, which has it.
+
 ## Backups and restoration
 
 Back up the separately managed PostgreSQL database, the problem bank and the `platform-media` snapshot volume together before and after each assessment. Reports contain personal information (including each candidate's phone number and email address) and candidate source code; restrict backup access and establish your retention policy. When the retention period ends, an administrator can delete an assessment from **Assessments** (the trash icon on its card). This permanently removes the assessment with its candidates, answers, submissions, scores, session events and stored snapshots, and writes an `assessment.delete` entry to the audit log (the title and counts only). It is refused while a candidate is still taking the assessment: close it first, which ends their attempts. Export the CSV report beforehand if the results must be kept.

@@ -96,3 +96,18 @@ export async function captureSurface(page, testInfo, name, widths = [1440, 1280,
   }
   await page.setViewportSize({ width: 1440, height: 1000 });
 }
+
+// Email through the QA server's local SMTP server (see /__qa__/smtp), saved with the Email
+// settings API as an administrator would on the page. Returns that server's details.
+export async function useLocalMail(request, changes = {}) {
+  const smtp = await (await request.get('/__qa__/smtp')).json();
+  const current = await api(request, 'GET', '/admin/mail-settings');
+  expect(current.status, JSON.stringify(current.body)).toBe(200);
+  const saved = await api(request, 'PUT', '/admin/mail-settings', {
+    version: current.body.version, provider: 'smtp', sender: 'placements@walkwel-qa.example', sender_name: '',
+    reply_to: '', per_minute: 600, smtp_host: smtp.host, smtp_port: smtp.port, smtp_security: 'none',
+    smtp_username: smtp.username, smtp_password: smtp.password, tenant_id: '', client_id: '', client_secret: null, ...changes,
+  });
+  expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+  return smtp;
+}
