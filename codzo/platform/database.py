@@ -144,7 +144,12 @@ class Submission(Base):
 
 
 class ResponseChoice(Base):
-    """One scoring mode per problem; drafts and sample runs never change it."""
+    """A problem's submitted answers; drafts and sample runs never change it.
+
+    ``kind``/``submission_id`` is the latest answer of either kind. The latest code and the
+    latest written approach are both evaluated: ``code_submission_id`` and
+    ``written_submission_id`` (NULL in rows written before both were kept, which then
+    count ``submission_id`` alone; see router.counted_ids)."""
     __tablename__ = "platform_response_choices"
     __table_args__ = (UniqueConstraint("candidate_id", "problem_id"),)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
@@ -152,6 +157,8 @@ class ResponseChoice(Base):
     problem_id: Mapped[str] = mapped_column(String(100))
     kind: Mapped[str] = mapped_column(String(12))
     submission_id: Mapped[str] = mapped_column(ForeignKey("platform_submissions.id"))
+    code_submission_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    written_submission_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class IntegrityEvent(Base):
@@ -550,6 +557,9 @@ class Database:
                 # Every address seen during an attempt.
                 "platform_presence": {"ips": "JSON NOT NULL DEFAULT '[]'"},
                 "platform_submissions": {"diagnostic": "TEXT"},
+                # The latest code and the latest written approach of a problem (nullable: older rows
+                # and older releases use kind/submission_id alone).
+                "platform_response_choices": {"code_submission_id": "VARCHAR(32)", "written_submission_id": "VARCHAR(32)"},
                 "platform_events": {"severity": "VARCHAR(10) NOT NULL DEFAULT 'info'", "round": "VARCHAR(16)"},
                 # Background snapshot compression (nullable: older releases simply ignore them).
                 "platform_proctor_media": {"compressed_at": "FLOAT", "original_size": "INTEGER"},

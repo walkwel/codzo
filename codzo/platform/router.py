@@ -250,6 +250,33 @@ class ReadyPage(StrictModel):
         return items
 
 
+def set_overlap(sets: list[dict], *, coding: bool = True, aptitude: bool = True) -> str | None:
+    """Why a set list is refused, or None. Each coding problem, and each aptitude question of a
+    set's own list, may be in one set only (``aptitude=False``: the round is off or every set
+    shares one list). One pass over the lists; no database access."""
+    for on, kind, key, noun in ((coding, "problems", "problem_id", "coding problem"), (aptitude, "aptitude", "question_id", "aptitude question")):
+        if not on:
+            continue
+        holders: dict[str, list[str]] = {}
+        for test_set in sets:
+            for entry in test_set.get(kind) or []:
+                holders.setdefault(entry[key], []).append(test_set["name"])
+        shared = {item: names for item, names in holders.items() if len(set(names)) > 1}
+        if not shared:
+            continue
+        names = list(dict.fromkeys(name for held in shared.values() for name in held))
+        where = ", ".join(names[:-1]) + f" and {names[-1]}"
+        if kind == "problems":
+            items = sorted(shared)
+            listed = ", ".join(items[:3]) + (f" and {len(items) - 3} more" if len(items) > 3 else "")
+            return f"Each coding problem can be in only one set: {listed} {'is' if len(items) == 1 else 'are'} in more than one set ({where})."
+        count = len(shared)
+        return (f"Each aptitude question can be in only one set: {count} {noun if count == 1 else noun + 's'} "
+                f"{'is' if count == 1 else 'are'} in more than one set ({where}). Keep each in one set, "
+                "or use the same aptitude questions for every set.")
+    return None
+
+
 class AssessmentBody(StrictModel):
     title: str = Field(min_length=3, max_length=160)
     description: str = Field(default="", max_length=5000)
@@ -292,6 +319,11 @@ class AssessmentBody(StrictModel):
                 raise ValueError("Written approaches need the coding round")
         elif self.duration_minutes > 480:
             raise ValueError("duration_minutes must be at most 480")
+        aptitude = self.rounds.aptitude if self.rounds else None
+        reason = set_overlap([s.model_dump() for s in self.sets], coding=not self.rounds or self.rounds.coding.enabled,
+                             aptitude=bool(aptitude and aptitude.enabled and not aptitude.same_for_all_sets))
+        if reason:
+            raise ValueError(reason)
         return self
 
 
@@ -504,16 +536,45 @@ def bounded_score(value):
         return 0
 
 
+def counted_ids(choice) -> dict:
+    """The answers of a problem that are evaluated: its latest code and its latest written approach.
+
+    Rows saved before both were kept name a single answer in ``kind``/``submission_id``."""
+    if choice.code_submission_id is None and choice.written_submission_id is None:
+        return {"code": choice.submission_id if choice.kind == "code" else None,
+                "written": choice.submission_id if choice.kind == "written" else None}
+    return {"code": choice.code_submission_id, "written": choice.written_submission_id}
+
+
+def counted_kinds(mode) -> set:
+    """The kinds of answer a problem has (``code``/``written``); attempts from before response
+    choices have a code mode without the per-kind entries."""
+    if "code" not in mode:
+        return {mode["kind"]}
+    return {kind for kind in ("code", "written") if mode.get(kind)}
+
+
+def is_counted(mode, submission_id) -> bool:
+    """Whether ``submission_id`` is one of the problem's evaluated answers."""
+    if not mode or not submission_id:
+        return False
+    if "code" not in mode:
+        return mode.get("submission_id") == submission_id
+    return any((mode.get(kind) or {}).get("submission_id") == submission_id for kind in ("code", "written"))
+
+
 def response_states(db, ids):
-    """Batch score projections: one counted response per problem, its latest submission."""
-    states = {cid: {"best": {}, "modes": {}, "written": {}, "code": {}} for cid in ids}
+    """Batch score projections. A problem's latest code and its latest written approach are both
+    evaluated; the problem counts the higher of the two (``best``). ``code_marks`` and
+    ``written_marks`` keep each kind's own percentage."""
+    states = {cid: {"best": {}, "modes": {}, "written": {}, "code": {}, "code_marks": {}, "written_marks": {}} for cid in ids}
     if not ids:
         return states
     for cid, pid, mark in db.execute(best_score_query().where(Submission.candidate_id.in_(ids))):
-        states[cid]["best"][pid] = bounded_score(mark)
+        states[cid]["best"][pid] = states[cid]["code_marks"][pid] = bounded_score(mark)
     # Legacy attempts predate response choices. Their original best-code rule is
     # preserved, including pending or failed code responses in mode summaries.
-    # With a choice, the selected (latest) submission alone counts, below.
+    # With a choice, the problem's latest code and latest written approach count, below.
     code_verdicts, code_marks = {}, {}
     for cid, pid, sid, status, verdict, mark in db.execute(select(Submission.candidate_id, Submission.problem_id, Submission.id,
             Submission.status, Submission.result["verdict"].as_string(), Submission.result["score"].as_float())
@@ -525,24 +586,31 @@ def response_states(db, ids):
         code_verdicts[sid] = verdict
         code_marks[sid] = bounded_score(mark) if status == "completed" and verdict != "INTERNAL_ERROR" else 0
     choices = db.scalars(select(ResponseChoice).where(ResponseChoice.candidate_id.in_(ids))).all()
-    selected = {c.submission_id for c in choices}
+    counted = {choice.id: counted_ids(choice) for choice in choices}
+    selected = {c.submission_id for c in choices} | {sid for pair in counted.values() for sid in pair.values() if sid}
     statuses = dict(db.execute(select(Submission.id, Submission.status).where(Submission.id.in_(selected))).all()) if selected else {}
     rows = {s.id: s for s in db.scalars(select(Submission).where(Submission.id.in_(selected), Submission.kind == "written")
                                       .options(load_only(Submission.id, Submission.status, Submission.result)))} if selected else {}
     for choice in choices:
-        state = states[choice.candidate_id]
-        row = rows.get(choice.submission_id)
-        state["modes"][choice.problem_id] = {"kind": choice.kind, "submission_id": choice.submission_id,
-                                                 "status": statuses.get(choice.submission_id, "failed")}
-        if choice.kind == "code":
-            status = statuses.get(choice.submission_id, "failed")
-            state["code"][choice.problem_id] = {"pending": int(status in {"queued", "running"}), "latest_status": status,
-                                                "latest_verdict": code_verdicts.get(choice.submission_id)}
-            state["best"][choice.problem_id] = code_marks.get(choice.submission_id, 0)
-        if choice.kind == "written":
-            state["written"][choice.problem_id] = row
+        state, pid, pair = states[choice.candidate_id], choice.problem_id, counted[choice.id]
+        # kind/submission_id/status: the latest answer of either kind, as before; code/written: each kind's.
+        state["modes"][pid] = {"kind": choice.kind, "submission_id": choice.submission_id,
+                               "status": statuses.get(choice.submission_id, "failed"),
+                               **{kind: {"submission_id": sid, "status": statuses.get(sid, "failed")} if sid else None
+                                  for kind, sid in pair.items()}}
+        state["code"].pop(pid, None)
+        state["code_marks"].pop(pid, None)
+        if pair["code"]:
+            status = statuses.get(pair["code"], "failed")
+            state["code"][pid] = {"pending": int(status in {"queued", "running"}), "latest_status": status,
+                                  "latest_verdict": code_verdicts.get(pair["code"])}
+            state["code_marks"][pid] = code_marks.get(pair["code"], 0)
+        if pair["written"]:
+            row = rows.get(pair["written"])
+            state["written"][pid] = row
             result = (row.result or {}) if row else {}
-            state["best"][choice.problem_id] = bounded_score(result.get("effective_score", result.get("score"))) if row and row.status == "completed" else 0
+            state["written_marks"][pid] = bounded_score(result.get("effective_score", result.get("score"))) if row and row.status == "completed" else 0
+        state["best"][pid] = max(state["code_marks"].get(pid, 0), state["written_marks"].get(pid, 0))
     return states
 
 
@@ -586,7 +654,7 @@ def grading_summary(state):
     pending = sum(row is not None and row.status in {"awaiting_finish", "queued", "running"} for row in rows)
     failed = sum(row is None or row.status in {"failed", "blocked_config"} for row in rows)
     review_pending = sum(row is not None and row.status == "completed" and not (row.result or {}).get("manual_review") for row in rows)
-    active_code = [state["code"].get(pid, {}) for pid, mode in state["modes"].items() if mode["kind"] == "code"]
+    active_code = [state["code"].get(pid, {}) for pid, mode in state["modes"].items() if "code" in counted_kinds(mode)]
     code_pending = sum(projection.get("pending", 0) for projection in active_code)
     code_failed = sum(projection.get("latest_status") == "failed" or projection.get("latest_status") == "completed" and
                       projection.get("latest_verdict") == "INTERNAL_ERROR" for projection in active_code)
@@ -601,8 +669,12 @@ def report_dict(db, candidate, assessment, best=None, event_count=None, state=No
     best = state["best"] if best is None else best
     coding_score, coding_max, best = scores(db, candidate, assessment, best)
     modes = state["modes"]
-    kinds = {v["kind"] for v in modes.values()}
-    written_score = round(sum(p["points"] * best.get(p["problem_id"], 0) / 100 for p in coding_entries(assessment, candidate) if modes.get(p["problem_id"], {}).get("kind") == "written"), 2)
+    kinds = set().union(*(counted_kinds(v) for v in modes.values()))
+    code_marks, written_marks = state.get("code_marks", {}), state.get("written_marks", {})
+    entries = coding_entries(assessment, candidate)
+    # Marks earned by each kind of answer; coding_score counts the higher of the two per problem.
+    code_score = round(sum(p["points"] * code_marks.get(p["problem_id"], 0) / 100 for p in entries), 2)
+    written_score = round(sum(p["points"] * written_marks.get(p["problem_id"], 0) / 100 for p in entries), 2)
     if aptitude is None and lifecycle.has_round(assessment, "aptitude"):
         from .aptitude import batch_scores
         aptitude = batch_scores(db, [candidate], {assessment.id: assessment}).get(candidate.id)
@@ -619,7 +691,8 @@ def report_dict(db, candidate, assessment, best=None, event_count=None, state=No
             "review_decision": candidate.review_decision, "review_note": candidate.review_note,
             "percentage": round(score * 100 / maximum, 2) if maximum else 0, "problem_scores": best,
             "coding_score": coding_score, "coding_max": coding_max,
-            "code_score": round(coding_score - written_score, 2), "written_score": written_score,
+            "code_score": code_score, "written_score": written_score,
+            "code_problem_scores": code_marks, "written_problem_scores": written_marks,
             "aptitude_score": aptitude.get("score"), "aptitude_max": aptitude.get("max"),
             "aptitude_answered": aptitude.get("answered"), "aptitude_correct": aptitude.get("correct"),
             "aptitude_wrong": aptitude.get("wrong"), "aptitude_questions": aptitude.get("questions"),
@@ -693,13 +766,23 @@ def attempt_dict(request, db, candidate, assessment):
     best = dict(state["best"])
     if mask:
         for pid, mode in state["modes"].items():
-            if mode["kind"] == "written":
-                best[pid] = 0
+            if "written" in counted_kinds(mode):
+                best[pid] = state["code_marks"].get(pid, 0)  # the code's own marks; the written grade stays hidden
     score, maximum, best = scores(db, candidate, assessment, best)
     test_set = assigned(assessment, candidate)
     show_coding = coding_enabled(assessment) and coding_started(candidate, assessment)
-    modes = {pid: ({**mode, "status": "awaiting_finish"} if mask and mode["kind"] == "written" and mode.get("status") != "superseded" else mode)
-             for pid, mode in state["modes"].items()}
+
+    def masked(mode):
+        if not mask:
+            return mode
+        mode = dict(mode)
+        if mode["kind"] == "written" and mode.get("status") != "superseded":
+            mode["status"] = "awaiting_finish"
+        if mode.get("written") and mode["written"]["status"] != "superseded":
+            mode["written"] = {**mode["written"], "status": "awaiting_finish"}
+        return mode
+
+    modes = {pid: masked(mode) for pid, mode in state["modes"].items()}
     problems = []
     for entry in (test_set["problems"] if show_coding else []):
         payload = assessment.snapshots.get(entry["problem_id"], {})
@@ -722,7 +805,7 @@ def attempt_dict(request, db, candidate, assessment):
              "set": {"name": test_set["name"], "problems": problems, "problem_count": len(test_set["problems"]) if coding_enabled(assessment) else 0},
              "status": status, "started_at": candidate.started_at, "deadline": candidate.deadline, "server_time": now(),
              "score": score, "max_score": maximum, "answer_modes": modes, **summary,
-             "submissions": [submission_dict(s, selected=state["modes"].get(s.problem_id, {}).get("submission_id") == s.id, mask_written=mask) for s in rows],
+             "submissions": [submission_dict(s, selected=is_counted(state["modes"].get(s.problem_id), s.id), mask_written=mask) for s in rows],
              "drafts": [draft_dict(d) for d in db.scalars(select(Draft).where(Draft.candidate_id == candidate.id))] if show_coding else []}
     if candidate.attempt_state:
         from .aptitude import aptitude_config, aptitude_entries
@@ -750,25 +833,32 @@ def audit(db, actor, action, subject="", detail=""):
 
 
 def select_response(db, candidate, submission):
-    """Make ``submission`` the problem's answer and remove the earlier ones.
+    """Make ``submission`` the problem's answer of its kind and remove the earlier ones of that kind.
 
-    Only the latest submitted answer of a problem counts, code or written. Earlier
-    submissions are deleted, so reports show one current solution per problem and
-    storage does not grow with every resubmission. Queued work for them simply
-    disappears; a worker already evaluating one finishes harmlessly, because its
-    fenced update no longer matches a row (and no provider call is spent on a
-    written answer that was not yet graded).
+    A problem's latest code and its latest written approach are both evaluated: new code
+    replaces earlier code, a new written approach replaces the earlier written approach, and
+    the other kind stays. Replaced submissions are deleted, so reports show each kind's
+    current answer and storage does not grow with every resubmission. Queued work for them
+    simply disappears; a worker already evaluating one finishes harmlessly, because its fenced
+    update no longer matches a row (and no provider call is spent on a written answer that
+    was not yet graded).
     """
     choice = db.scalar(select(ResponseChoice).where(ResponseChoice.candidate_id == candidate.id,
                                                    ResponseChoice.problem_id == submission.problem_id))
     if choice:
+        counted = counted_ids(choice)  # a row from before both were kept: keep its one answer
+        counted[submission.kind] = submission.id
         choice.kind, choice.submission_id = submission.kind, submission.id
+        choice.code_submission_id, choice.written_submission_id = counted["code"], counted["written"]
     else:
         db.add(ResponseChoice(candidate_id=candidate.id, problem_id=submission.problem_id,
-                              kind=submission.kind, submission_id=submission.id))
+                              kind=submission.kind, submission_id=submission.id,
+                              code_submission_id=submission.id if submission.kind == "code" else None,
+                              written_submission_id=submission.id if submission.kind == "written" else None))
     db.flush()  # the choice points at the new answer before the earlier ones go
     db.execute(delete(Submission).where(Submission.candidate_id == candidate.id, Submission.problem_id == submission.problem_id,
-                                        Submission.mode == "submit", Submission.id != submission.id))
+                                        Submission.mode == "submit", Submission.kind == submission.kind,
+                                        Submission.id != submission.id))
 
 
 def keep_latest_run(db, candidate, run):
@@ -786,10 +876,9 @@ def release_written_early(db, candidate, assessment, configured, cutoff):
     """
     if not configured or candidate_status(candidate, assessment) != "in_progress":
         return
-    choices = db.scalars(select(ResponseChoice).where(ResponseChoice.candidate_id == candidate.id,
-                                                     ResponseChoice.kind == "written")).all()
-    for choice in choices:
-        row = db.get(Submission, choice.submission_id)
+    choices = db.scalars(select(ResponseChoice).where(ResponseChoice.candidate_id == candidate.id)).all()
+    for submission_id in filter(None, (counted_ids(choice)["written"] for choice in choices)):
+        row = db.get(Submission, submission_id)
         if row and row.status == "awaiting_finish" and row.created_at <= cutoff:
             row.status, row.error, row.lease_owner, row.lease_until = "queued", None, None, None
 
@@ -1015,6 +1104,12 @@ def assessment_transition(request: Request, assessment_id: str, action: Literal[
             if access == "invite_only" and not db.scalar(select(func.count()).select_from(Invitation).where(Invitation.assessment_id == a.id)):
                 raise HTTPException(422, "Add at least one student to the invitation list before publishing an invite-only assessment")
             a.access = access
+            # Drafts saved before each question was limited to one set.
+            aptitude = (a.rounds or {}).get("aptitude") or {}
+            reason = set_overlap(a.sets or [], coding=coding_enabled(a),
+                                 aptitude=bool(aptitude.get("enabled") and not aptitude.get("same_for_all_sets")))
+            if reason:
+                raise HTTPException(422, reason)
             coding = coding_enabled(a)
             if not a.sets:
                 raise HTTPException(422, "Add at least one question set before publication")
@@ -1600,23 +1695,43 @@ def solution_state(row) -> str:
 
 
 def latest_solutions(db, candidate, assessment, report, rows, drafts):
-    """One entry per assigned problem: its latest submission, the only one that counts."""
+    """One entry per assigned problem with its latest code and its latest written approach (``code``
+    and ``written``, both evaluated). The problem's ``score`` is the higher of the two; ``submission``
+    and ``state`` describe its latest answer of either kind, as before."""
     by_id = {row.id: row for row in rows}
+
+    def fetch(submission_id):
+        return (by_id.get(submission_id) or db.get(Submission, submission_id)) if submission_id else None
+
     worked = {}
     for draft in drafts:
         worked.setdefault(draft.problem_id, set()).add(draft.language)
     solutions = []
     for entry in coding_entries(assessment, candidate):
         pid = entry["problem_id"]
-        chosen = (report["answer_modes"].get(pid) or {}).get("submission_id")
+        mode = report["answer_modes"].get(pid) or {}
+        chosen = mode.get("submission_id")
         if chosen:
-            row = by_id.get(chosen) or db.get(Submission, chosen)
+            row = fetch(chosen)
+            code_row = fetch((mode.get("code") or {}).get("submission_id"))
+            written_row = fetch((mode.get("written") or {}).get("submission_id"))
         else:  # attempts that predate response choices: the latest submitted code
             row = next((r for r in rows if r.problem_id == pid and r.mode == "submit" and r.kind == "code"), None)
+            code_row, written_row = row, None
         score = bounded_score(report["problem_scores"].get(pid)) if row else 0
+
+        def part(answer, marks):
+            if answer is None:
+                return None
+            marks = bounded_score(marks)
+            return {"submission": submission_dict(answer, include_code=True, selected=True), "state": solution_state(answer),
+                    "score": marks, "earned": round(entry["points"] * marks / 100, 2)}
+
         solutions.append({"problem_id": pid, "points": entry["points"], "state": solution_state(row), "score": score,
                           "earned": round(entry["points"] * score / 100, 2),
                           "submission": submission_dict(row, include_code=True, selected=True) if row else None,
+                          "code": part(code_row, report["code_problem_scores"].get(pid)),
+                          "written": part(written_row, report["written_problem_scores"].get(pid)),
                           "draft_languages": sorted(worked.get(pid, ()))})
     return solutions
 
@@ -1634,7 +1749,7 @@ def candidate_report(request: Request, candidate_id: str, actor=Depends(require_
                 "aptitude": candidate_review(db, c, a), "ip_addresses": ip_history(c, db.get(Presence, c.id)),
                 "problems": [{**a.snapshots.get(entry["problem_id"], {}).get("detail", {"id": entry["problem_id"], "title": entry["problem_id"]}),
                               "points": entry["points"], "written_guidance": entry.get("written_guidance", "")} for entry in coding_entries(a, c)],
-                "submissions": [submission_dict(row, include_code=True, selected=report["answer_modes"].get(row.problem_id, {}).get("submission_id") == row.id) for row in rows],
+                "submissions": [submission_dict(row, include_code=True, selected=is_counted(report["answer_modes"].get(row.problem_id), row.id)) for row in rows],
                 "solutions": latest_solutions(db, c, a, report, rows, drafts),
                 "drafts": [draft_dict(d) for d in drafts],
                 "events": [{"id": e.id, "kind": e.kind, "detail": e.detail, "severity": e.severity, "round": e.round, "created_at": e.created_at}
@@ -1657,7 +1772,7 @@ DETAILED_FIELDS = ["roll_number", "name", "course", "phone", "email", "assessmen
 # The results download: (header, key) in order. Marks columns get "(out of N)" when every row has the same maximum.
 RESULT_COLUMNS = [("Name", "name"), ("Roll number", "roll_number"), ("Email", "email"), ("Aptitude marks", "aptitude"),
                   ("Technical aptitude marks", "technical"), ("Aptitude + technical total", "aptitude_total"),
-                  ("Coding marks", "coding"), ("Total marks", "total"),
+                  ("Coding marks", "coding"), ("Written approach marks", "written"), ("Total marks", "total"),
                   ("Avg seconds per aptitude question", "aptitude_seconds"), ("Avg seconds per technical question", "technical_seconds"),
                   ("Coding time (minutes)", "coding_minutes"), ("IP address", "ip")]
 
@@ -1702,13 +1817,16 @@ def result_row(report: dict, assessment: Assessment, snapshots: dict[str, dict],
     from .aptitude import split_technical
     split = split_technical(assessment, report["set_name"], {"score": report["aptitude_score"], "sections": report["aptitude_sections"]},
                             snapshots)
-    coding = (report["coding_score"], report["coding_max"]) if coding_enabled(assessment) else None
+    coding = coding_enabled(assessment)
+    # Marks earned by code and by written approaches; a problem counts the higher of the two in the total.
     row = {"name": report["name"], "roll_number": report["roll_number"], "email": report["email"],
            "aptitude": (split["aptitude"], split["aptitude_max"]) if split else None,
            "technical": (split["technical"], split["technical_max"]) if split else None,
-           "aptitude_total": (split["total"], split["total_max"]) if split else None, "coding": coding}
-    row["total"] = (round((split["total"] if split else 0) + (coding[0] if coding else 0), 2),
-                    round((split["total_max"] if split else 0) + (coding[1] if coding else 0), 2))
+           "aptitude_total": (split["total"], split["total_max"]) if split else None,
+           "coding": (report["code_score"], report["coding_max"]) if coding else None,
+           "written": (report["written_score"], report["coding_max"]) if coding and assessment.allow_written else None}
+    row["total"] = (round((split["total"] if split else 0) + (report["coding_score"] if coding else 0), 2),
+                    round((split["total_max"] if split else 0) + (report["coding_max"] if coding else 0), 2))
     extra = extra or {}
     number = lambda value: None if value is None else marks_text(value)  # noqa: E731
     row.update(aptitude_seconds=number(extra.get("aptitude_avg_seconds")), technical_seconds=number(extra.get("technical_avg_seconds")),
@@ -1834,7 +1952,7 @@ def selected_written_for_admin(db, submission_id):
     if row.kind != "written":
         raise HTTPException(422, "This action applies only to written responses")
     choice = db.scalar(select(ResponseChoice).where(ResponseChoice.candidate_id == c.id, ResponseChoice.problem_id == row.problem_id))
-    if not choice or choice.kind != "written" or choice.submission_id != row.id:
+    if not choice or counted_ids(choice)["written"] != row.id:
         raise HTTPException(409, "This response was superseded and is not selected for scoring")
     if candidate_status(c, a) == "in_progress":
         raise HTTPException(409, "Written responses can be graded only after the attempt finishes")
@@ -1852,7 +1970,7 @@ def selected_code_for_admin(db, submission_id):
     if row.kind != "code" or row.mode != "submit":
         raise HTTPException(422, "Only submitted code can be evaluated again")
     choice = db.scalar(select(ResponseChoice).where(ResponseChoice.candidate_id == c.id, ResponseChoice.problem_id == row.problem_id))
-    if choice and (choice.kind != "code" or choice.submission_id != row.id):
+    if choice and counted_ids(choice)["code"] != row.id:
         raise HTTPException(409, "A later submission replaced this one")
     return row, c, a
 

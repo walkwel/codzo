@@ -202,36 +202,45 @@ test("written approaches preserve code, wait for finish, receive strict protocol
       .check();
     await expect(dialog.getByText(/^AI grader ready/)).toBeVisible();
     await dialog.getByRole("button", { name: "Next: Question sets" }).click();
-    for (const setName of ["Set A", "Set B", "Set C"]) {
+    // Each problem can be in only one set: this rehearsal keeps one set
+    // (set-exclusive.spec.js covers several).
+    for (const setName of ["Set C", "Set B"]) {
       await dialog
         .locator(".sets-nav")
         .getByRole("button", { name: new RegExp(`^${setName}`) })
         .click();
-      for (const [problemTitle, points] of [
-        ["Two Sum", "70"],
-        ["Valid Parentheses", "30"],
-      ]) {
-        await dialog
-          .locator(".pick-problem")
-          .filter({ has: admin.getByText(problemTitle, { exact: true }) })
-          .getByRole("checkbox")
-          .check();
-        await dialog
-          .getByRole("spinbutton", {
-            name: `Points for ${problemTitle}`,
-            exact: true,
-          })
-          .fill(points);
-        await dialog
-          .getByLabel(
-            new RegExp(`^Written evaluation guidance for ${problemTitle}`),
-          )
-          .fill(
-            problemTitle === "Two Sum"
-              ? "Expected: one-pass hash map. Check complement before inserting to avoid reusing an element. Expected O(n) time, O(n) auxiliary space; duplicates and negatives must work."
-              : "Expected: use a stack and matching bracket pairs; reject mismatched closing brackets and leftover openings. O(n) time and O(n) auxiliary space.",
-          );
-      }
+      await dialog
+        .getByRole("button", { name: "Remove this set", exact: true })
+        .click();
+    }
+    await expect(dialog.locator(".sets-nav > button")).toHaveText([
+      /^Set A/,
+      /Add set/,
+    ]);
+    for (const [problemTitle, points] of [
+      ["Two Sum", "70"],
+      ["Valid Parentheses", "30"],
+    ]) {
+      await dialog
+        .locator(".pick-problem")
+        .filter({ has: admin.getByText(problemTitle, { exact: true }) })
+        .getByRole("checkbox")
+        .check();
+      await dialog
+        .getByRole("spinbutton", {
+          name: `Points for ${problemTitle}`,
+          exact: true,
+        })
+        .fill(points);
+      await dialog
+        .getByLabel(
+          new RegExp(`^Written evaluation guidance for ${problemTitle}`),
+        )
+        .fill(
+          problemTitle === "Two Sum"
+            ? "Expected: one-pass hash map. Check complement before inserting to avoid reusing an element. Expected O(n) time, O(n) auxiliary space; duplicates and negatives must work."
+            : "Expected: use a stack and matching bracket pairs; reject mismatched closing brackets and leftover openings. O(n) time and O(n) auxiliary space.",
+        );
     }
     await snapshot(admin, testInfo, "written-assessment-authoring");
     // The rehearsal pastes from the system clipboard and has no camera.
@@ -284,6 +293,10 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     await expect(tour).toContainText("Step 1 of 9");
     await tour.getByRole("button", { name: "Skip tour", exact: true }).click();
     await expect(tour).toHaveCount(0);
+    // Students are told they can submit code, a written approach, or both.
+    await expect(candidate.locator(".both-approaches")).toContainText(
+      "For each problem, submit your code, your written approach, or both, whichever suits you.",
+    );
     const initialAttempt = await (
       await candidate.request.get("/api/platform/candidate/attempt")
     ).json();
@@ -356,26 +369,30 @@ test("written approaches preserve code, wait for finish, receive strict protocol
         ).json()
       ).code,
     ).toBe(acceptedPython);
-    await executeCode(candidate, "submit");
+    const firstCode = await executeCode(candidate, "submit");
     await expect(candidate.locator(".selected-answer-note")).toContainText(
-      "answer: code",
+      "Submitted: code. You can also submit a written approach.",
     );
     await candidate
       .getByRole("button", { name: "Written approach", exact: true })
       .click();
     await expect(candidate.locator(".selected-answer-note")).toContainText(
-      "answer: code",
+      "Submitted: code.",
     );
     const firstWritten = await submitWritten(candidate);
+    // A written approach keeps the code: both will be evaluated.
+    await expect(candidate.locator(".selected-answer-note")).toContainText(
+      "Submitted: code and written approach. Both will be evaluated.",
+    );
     expect((await providerCalls()).count).toBe(initialProviderCount);
     await candidate.getByRole("button", { name: "Code", exact: true }).click();
     await executeCode(candidate, "run");
     await expect(candidate.locator(".selected-answer-note")).toContainText(
-      "written approach",
+      "Submitted: code and written approach.",
     );
-    await executeCode(candidate, "submit");
+    const latestCode = await executeCode(candidate, "submit");
     await expect(candidate.locator(".selected-answer-note")).toContainText(
-      "answer: code",
+      "Submitted: code and written approach.",
     );
     await candidate
       .getByRole("button", { name: "Written approach", exact: true })
@@ -385,8 +402,16 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     let attempt = await (
       await candidate.request.get("/api/platform/candidate/attempt")
     ).json();
+    // The latest code and the latest written approach both count; each replaced
+    // only the earlier one of its own kind.
     expect(attempt.answer_modes["two-sum"].kind).toBe("written");
-    expect(attempt.score).toBe(0);
+    expect(attempt.answer_modes["two-sum"].code.submission_id).toBe(latestCode.id);
+    expect(attempt.answer_modes["two-sum"].written.submission_id).toBe(selectedWritten.id);
+    const kept = attempt.submissions.map((s) => s.id);
+    expect(kept).not.toContain(firstCode.id);
+    expect(kept).not.toContain(firstWritten.id);
+    // During the test the code's own marks show; the written grade stays hidden.
+    expect(attempt.score).toBe(70);
     expect((await providerCalls()).count).toBe(initialProviderCount);
     await candidate
       .getByRole("button", { name: "Submissions", exact: true })
@@ -424,6 +449,9 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     await expect(dialog.locator(".finish-answer-modes")).toContainText(
       "1 written answer",
     );
+    await expect(dialog.locator(".finish-answer-modes")).toContainText(
+      "1 code answer",
+    );
     await snapshot(candidate, testInfo, "written-finish-confirmation");
     await dialog
       .getByRole("button", { name: "Finish assessment", exact: true })
@@ -454,7 +482,9 @@ test("written approaches preserve code, wait for finish, receive strict protocol
       await candidate.request.get("/api/platform/candidate/attempt")
     ).json();
     expect(attempt.answer_modes["valid-parentheses"]).toBeUndefined();
-    expect(attempt.score).toBe(55.3);
+    // Two Sum counts the higher of its accepted code (100%) and its written
+    // approach (79%, graded once): 70 of 70 points.
+    expect(attempt.score).toBe(70);
     const protocol = (await providerCalls()).requests.at(-1);
     expect(protocol.context.candidate_answer).toBe(approach);
     expect(protocol.context.task_expectations).toContain(
@@ -534,12 +564,13 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     await expect(
       admin.getByRole("button", { name: lowName, exact: true }),
     ).toBeVisible();
+    // Code and written answers for one problem: the student is in both filters.
     await admin
       .getByRole("combobox", { name: "Filter by response type" })
       .selectOption("code");
-    await expect(admin.getByRole("button", { name, exact: true })).toHaveCount(
-      0,
-    );
+    await expect(
+      admin.getByRole("button", { name, exact: true }),
+    ).toBeVisible();
     await expect(
       admin.getByRole("button", { name: lowName, exact: true }),
     ).toHaveCount(0);
@@ -550,7 +581,7 @@ test("written approaches preserve code, wait for finish, receive strict protocol
       admin.getByRole("button", { name, exact: true }),
     ).toBeVisible();
     await admin.getByLabel("Minimum score (points)").fill("20");
-    await admin.getByLabel("Maximum score (points)").fill("60");
+    await admin.getByLabel("Maximum score (points)").fill("80");
     await expect(
       admin.getByRole("button", { name: lowName, exact: true }),
     ).toHaveCount(0);
@@ -577,9 +608,21 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     await snapshot(admin, testInfo, "written-report-filters");
     await admin.getByRole("button", { name, exact: true }).click();
     dialog = admin.getByRole("dialog", { name, exact: true });
-    // One card per problem with its latest submission: the written answer counts.
+    // One card per problem with its latest code and its latest written approach,
+    // one row each; the problem counts the higher.
     const twoSum = dialog.locator(".latest-solution").filter({ hasText: "Two Sum" });
-    await expect(twoSum.locator(".latest-solution-title small")).toContainText("Latest submission · Written approach");
+    await expect(twoSum.locator(".latest-solution-title small")).toHaveText("Latest code and latest written approach · both evaluated");
+    await expect(twoSum.locator(".latest-solution-score")).toContainText("70.0");
+    await expect(twoSum.locator(".latest-solution-score")).toContainText("higher of code and written");
+    const answerRows = twoSum.locator(".latest-solution-answer");
+    await expect(answerRows).toHaveCount(2);
+    await expect(answerRows.nth(0).locator(".latest-solution-kind")).toContainText("Code");
+    await expect(answerRows.nth(0)).toContainText("tests passed");
+    await expect(answerRows.nth(0).locator(".latest-solution-answer-score")).toContainText("70.0");
+    await expect(answerRows.nth(1).locator(".latest-solution-kind")).toContainText("Written approach");
+    await expect(answerRows.nth(1)).toContainText("AI graded · review needed");
+    await expect(answerRows.nth(1).locator(".latest-solution-answer-score")).toContainText("55.3");
+    await snapshot(admin, testInfo, "written-both-answers-card");
     await expect(dialog.locator(".latest-solution").filter({ hasText: "Valid Parentheses" })).toContainText("No submission");
     await expect(dialog.locator(".written-submission-detail")).toHaveCount(1);
     let selectedDetail = twoSum.locator(".written-submission-detail");
@@ -623,6 +666,7 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     await expect(selectedDetail.locator(".written-human-review")).toContainText(
       "80",
     );
+    await expect(answerRows.nth(1).locator(".latest-solution-answer-score")).toContainText("56.0");
     const audit = await (
       await admin.request.get("/api/platform/admin/audit")
     ).json();
@@ -677,8 +721,11 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     expect(lines[0]).toContain(name);
     const columns = header.split(",");
     const cell = (title) => lines[0].split(",")[columns.findIndex((c) => c.startsWith(title))];
-    expect(cell("Coding marks")).toBe("56"); // the written answer counts as coding
-    expect(cell("Total marks")).toBe("56");
+    // Code and written approach have their own columns; the total counts the
+    // higher of the two for each problem.
+    expect(cell("Coding marks")).toBe("70");
+    expect(cell("Written approach marks")).toBe("56");
+    expect(cell("Total marks")).toBe("70");
     // No aptitude round, so no aptitude times; the coding time and the address are filled in.
     expect(columns.slice(-4)).toEqual(["Avg seconds per aptitude question", "Avg seconds per technical question", "Coding time (minutes)", "IP address"]);
     expect([cell("Avg seconds per aptitude question"), cell("Avg seconds per technical question")]).toEqual(["", ""]);

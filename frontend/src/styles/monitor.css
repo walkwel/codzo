@@ -767,6 +767,24 @@
   -webkit-line-clamp: 2;
   white-space: normal;
 }
+/* Items another set holds are hidden from this set's picker. */
+.picker-hidden-note {
+  align-items: center;
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--indigo-50);
+  color: var(--ink-600);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.picker-hidden-note > svg {
+  flex-shrink: 0;
+  margin-top: 0;
+}
+.aptitude-picker > .picker-hidden-note {
+  margin: 0;
+}
 .editor-warnings {
   display: grid;
   gap: 4px;

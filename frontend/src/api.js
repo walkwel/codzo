@@ -19,7 +19,10 @@ function describeProblems(detail) {
         ? `${fieldName(x.loc)} is not accepted by this server, which may be running an older version. Ask an administrator to update it, then reload this page.`
         : x.type === "missing"
           ? `${fieldName(x.loc)} is required.`
-          : `${fieldName(x.loc)}: ${x.msg}`,
+          : // A rule about the whole request (such as one set per question) reads as its own sentence.
+            x.type === "value_error" && (x.loc || []).length <= 1
+            ? String(x.msg).replace(/^Value error, /, "")
+            : `${fieldName(x.loc)}: ${x.msg}`,
     )
     .join(" ");
 }

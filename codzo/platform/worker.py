@@ -34,7 +34,7 @@ from ..problems import ProblemStore
 from ..sandbox import GoJudge
 from .database import (Assessment, Candidate, Database, MaintenanceTask, ResponseChoice, Submission, Throttle, maintenance_state,
                        now)
-from .router import activate_written, candidate_context, ensure_problem, get_snapshot_problem, release_written_early, written_configured
+from .router import activate_written, candidate_context, counted_ids, ensure_problem, get_snapshot_problem, release_written_early, written_configured
 from .written_grading import WrittenGrader, WrittenGradingError, WrittenGradingUnavailable
 
 logger = logging.getLogger(__name__)
@@ -194,7 +194,8 @@ class EvaluationWorkers:
         delay = written_grade_delay()
         finished = or_(Candidate.finalized_at.is_not(None), Candidate.deadline <= timestamp, Assessment.status != "published")
         # Answers blocked on configuration are only worth a look once grading could run.
-        waiting = Submission.status.in_(["awaiting_finish", "blocked_config"] if self.grading_may_resume() else ["awaiting_finish"])
+        # "superseded": counted written approaches an older worker discarded during a deploy (see activate_written).
+        waiting = Submission.status.in_(["awaiting_finish", "blocked_config", "superseded"] if self.grading_may_resume() else ["awaiting_finish", "superseded"])
         ready = finished if delay is None else or_(finished, and_(Submission.status == "awaiting_finish", Submission.created_at <= timestamp - delay))
         self._promote_rest = {cid: until for cid, until in self._promote_rest.items() if until > timestamp}
         query = (select(Submission.candidate_id).join(Candidate, Candidate.id == Submission.candidate_id)
@@ -297,9 +298,9 @@ class EvaluationWorkers:
             if row.kind == "written":
                 c, a = candidate_context(db, row.candidate_id, lock=True)
                 choice = db.scalar(select(ResponseChoice).where(ResponseChoice.candidate_id == c.id, ResponseChoice.problem_id == row.problem_id))
-                if not choice or choice.kind != "written" or choice.submission_id != row.id:
+                if not choice or counted_ids(choice)["written"] != row.id:
                     # Never persist a grade for a response that is no longer the
-                    # candidate's selected solution, even after a stale lease.
+                    # candidate's latest written approach, even after a stale lease.
                     # (Grades may complete during the attempt; candidates cannot see them.)
                     db.execute(update(Submission).where(Submission.id == row.id, Submission.lease_owner == row.lease_owner,
                                                        Submission.status == "running").values(status="superseded", lease_owner=None, lease_until=None, completed_at=now()))

@@ -284,17 +284,21 @@ def activate_written(db, candidate, assessment, configured):
     """Called under Assessment/Candidate locks on finish and by the queue poller."""
     if candidate_status(candidate, assessment) in {"in_progress", "ready"}:
         return
-    choices = db.scalars(select(ResponseChoice).where(ResponseChoice.candidate_id == candidate.id,
-                                                     ResponseChoice.kind == "written")).all()
-    if not choices:
+    from .router import counted_ids
+    choices = db.scalars(select(ResponseChoice).where(ResponseChoice.candidate_id == candidate.id)).all()
+    # Every problem's latest written approach, also where code was submitted after it.
+    written = [sid for sid in (counted_ids(choice)["written"] for choice in choices) if sid]
+    if not written:
         return
     if not candidate.finalized_at:
         candidate.finalized_at = now()
         candidate.finish_reason = "expired" if now() >= candidate.deadline else "closed"
     candidate.written_locked_at = candidate.written_locked_at or now()
-    for choice in choices:
-        row = db.get(Submission, choice.submission_id)
-        if row and row.status in {"awaiting_finish", "blocked_config"}:
+    for submission_id in written:
+        row = db.get(Submission, submission_id)
+        # "superseded" here: a worker from before both answers were kept discarded this grade
+        # during the deploy because later code had been submitted. It counts, so grade it again.
+        if row and row.status in {"awaiting_finish", "blocked_config", "superseded"}:
             row.status = "queued" if configured else "blocked_config"
             row.error = None if configured else "Written grading is waiting for administrator configuration. Your response is saved."
             row.lease_owner, row.lease_until = None, None

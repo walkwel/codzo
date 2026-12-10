@@ -95,6 +95,18 @@ const answerMode = (attempt, problemId) => {
     ? { kind: submissionKind(latest), submission_id: latest.id }
     : null;
 };
+// A problem's counted answers: its latest code and its latest written approach,
+// each { submission_id, status } or null. An older server counted one answer.
+const counted = (attempt, problemId) => {
+  const mode = answerMode(attempt, problemId);
+  if (!mode) return { code: null, written: null };
+  if ("code" in mode || "written" in mode)
+    return { code: mode.code || null, written: mode.written || null };
+  return {
+    code: mode.kind === "written" ? null : mode,
+    written: mode.kind === "written" ? mode : null,
+  };
+};
 const writtenStatus = (status) => {
   if (status === "awaiting_finish") return "Saved for review after finish";
   if (["queued", "running"].includes(status)) return "Evaluation pending";
@@ -133,9 +145,30 @@ const markTourSeen = (attemptId) => {
   } catch {}
 };
 
-// Confirms a submission and that only the latest one counts. It sits above the
-// desk (portal) so it never changes the layout.
+// The "both approaches" banner pulses until the candidate presses Got it, once
+// per attempt. Without browser storage it stays calm for the page load.
+const bothNoted = new Set();
+const bothKey = (attemptId) => `walkwel-both-approaches:${attemptId}`;
+const bothSeen = (attemptId) => {
+  if (bothNoted.has(attemptId)) return true;
+  try {
+    return localStorage.getItem(bothKey(attemptId)) === "seen";
+  } catch {
+    return false;
+  }
+};
+const markBothSeen = (attemptId) => {
+  bothNoted.add(attemptId);
+  try {
+    localStorage.setItem(bothKey(attemptId), "seen");
+  } catch {}
+};
+
+// Confirms a submission and what it replaced. It sits above the desk (portal) so
+// it never changes the layout.
 function SubmitToast({ notice, onClose }) {
+  const written = notice.kind === "written",
+    mine = written ? "written approach" : "code";
   useEffect(() => {
     const timer = setTimeout(onClose, 9000);
     return () => clearTimeout(timer);
@@ -147,16 +180,27 @@ function SubmitToast({ notice, onClose }) {
       </span>
       <div>
         <strong>
-          {notice.kind === "written"
-            ? "Your latest written answer is submitted"
+          {notice.withWritten
+            ? `Your ${mine} is submitted`
             : "Your latest solution is submitted"}
         </strong>
-        <p>
-          {notice.replaced
-            ? "It replaces your earlier submission for this problem. "
-            : ""}
-          Only your latest submission for this problem counts.
-        </p>
+        {notice.withWritten ? (
+          <p>
+            {notice.replaced
+              ? `It replaces your earlier ${mine} for this problem. `
+              : ""}
+            {notice.other
+              ? `Your ${written ? "code" : "written approach"} for this problem is kept and will be evaluated too.`
+              : `You can also submit ${written ? "your code" : "a written approach"}; both will be evaluated.`}
+          </p>
+        ) : (
+          <p>
+            {notice.replaced
+              ? "It replaces your earlier submission for this problem. "
+              : ""}
+            Only your latest submission for this problem counts.
+          </p>
+        )}
       </div>
       <button
         className="icon-btn"
@@ -184,7 +228,8 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
     [editorModes, setEditorModes] = useState({}),
     [submissionBusy, setSubmissionBusy] = useState(false),
     [activeTab, setActiveTab] = useState("description"),
-    [tour, setTour] = useState(false);
+    [tour, setTour] = useState(false),
+    [bothCalm, setBothCalm] = useState(() => bothSeen(attempt.id));
   const desk = useRef(null);
   const modeRef = useRef("code");
   const tourMode = useRef("code");
@@ -313,18 +358,25 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
         .map((p) => p.id),
     ),
     chosenAnswer = answerMode(attempt, selected),
+    chosen = counted(attempt, selected),
     allowWritten = Boolean(attempt.assessment.allow_written),
     editorMode = allowWritten
       ? editorModes[selected] ||
         preferredEditor(attempt.id, selected, chosenAnswer?.kind)
       : "code",
-    selectedAnswers = attempt.set.problems
-      .map((p) => answerMode(attempt, p.id))
-      .filter(Boolean),
+    selectedAnswers = attempt.set.problems.flatMap((p) => {
+      const answers = counted(attempt, p.id);
+      return [
+        answers.code && { ...answers.code, kind: "code" },
+        answers.written && { ...answers.written, kind: "written" },
+      ].filter(Boolean);
+    }),
     writtenCount = attempt.set.problems.filter(
-      (p) => answerMode(attempt, p.id)?.kind === "written",
+      (p) => counted(attempt, p.id).written,
     ).length,
-    codeCount = submitted.size - writtenCount,
+    codeCount = attempt.set.problems.filter(
+      (p) => counted(attempt, p.id).code,
+    ).length,
     writtenPending = selectedAnswers.some(
       (s) =>
         s.kind === "written" &&
@@ -382,7 +434,9 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
     {
       target: '[data-tour="submit"]',
       title: "Submit solution",
-      body: "Evaluates your code against every test, including hidden ones, and records it as your answer. You can submit again: only your latest submission for this problem counts.",
+      body: allowWritten
+        ? "Evaluates your code against every test, including hidden ones, and records it as your code answer. You can submit again: your latest code replaces the earlier one."
+        : "Evaluates your code against every test, including hidden ones, and records it as your answer. You can submit again: only your latest submission for this problem counts.",
       before: showEditor("code"),
     },
     {
@@ -396,7 +450,7 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
           {
             target: ".solution-mode-switch",
             title: "Code or written approach",
-            body: "Prefer to explain? Switch to Written approach to describe your solution in your own words or as pseudocode.",
+            body: "Switch to Written approach to explain your solution in your own words or as pseudocode. You can submit code, a written approach, or both.",
           },
           {
             target: ".written-textarea-wrap",
@@ -407,7 +461,7 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
           {
             target: '[data-tour="submit-written"]',
             title: "Submit written answer",
-            body: "Records your written approach as this problem's answer. Whichever you submit last, code or written, is the one that counts.",
+            body: "Records your written approach for this problem. It is evaluated after you finish, together with your latest code: submitting one doesn't replace the other.",
             before: showEditor("written"),
           },
         ]
@@ -524,7 +578,14 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
           </div>
           <nav className="question-list">
             {attempt.set.problems.map((p, i) => {
-              const selectedMode = answerMode(attempt, p.id);
+              const selectedMode = answerMode(attempt, p.id),
+                answers = counted(attempt, p.id),
+                kinds =
+                  answers.code && answers.written
+                    ? "Code + written"
+                    : answers.written
+                      ? "Written"
+                      : "Code";
               const best =
                 p.best_score ??
                 attempt.submissions
@@ -536,7 +597,7 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
                       s.result,
                   )
                   .reduce((n, s) => Math.max(n, s.result.score), 0);
-              const solved = selectedMode?.kind !== "written" && best === 100;
+              const solved = Boolean(answers.code) && best === 100;
               return (
                 <button
                   className={selected === p.id ? "active" : ""}
@@ -564,16 +625,14 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
                     </span>
                     {selectedMode && (
                       <small className="written-submission-badge">
-                        {selectedMode.kind === "written"
-                          ? "Written answer"
-                          : "Code answer"}
+                        {kinds === "Code + written" ? kinds : `${kinds} answer`}
                       </small>
                     )}
                   </div>
                   {submitted.has(p.id) && (
                     <span
                       className="submitted-dot"
-                      title={`${selectedMode?.kind === "written" ? "Written" : "Code"} answer recorded`}
+                      title={`${kinds === "Code + written" ? "Code and written answers" : `${kinds} answer`} recorded`}
                     />
                   )}
                 </button>
@@ -620,6 +679,42 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
           </div>
         </aside>
         <main className="coding-main">
+          {allowWritten && writable && (
+            <div
+              className={`both-approaches ${bothCalm ? "calm" : "pulsing"}`}
+              role="note"
+              aria-label="Code, written approach, or both"
+            >
+              <span className="both-approaches-star" aria-hidden="true">
+                ★
+              </span>
+              {bothCalm ? (
+                <p>
+                  <b>Code, written approach, or both:</b> submit whichever
+                  suits you.
+                </p>
+              ) : (
+                <>
+                  <div>
+                    <strong>Code, written approach, or both</strong>
+                    <p>
+                      For each problem, submit your code, your written
+                      approach, or both, whichever suits you.
+                    </p>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      markBothSeen(attempt.id);
+                      setBothCalm(true);
+                    }}
+                  >
+                    Got it
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
           <Alert>{error}</Alert>
           <div className="coding-split">
             <section className="question-panel">
@@ -693,7 +788,7 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
                     <ShieldCheck size={16} />
                     <span>
                       {allowWritten
-                        ? "Code is checked against tests. Written approaches are evaluated after you finish. Only your latest submission for this problem counts, code or written."
+                        ? "You can submit code, a written approach, or both. Your latest code is checked against every test, and your latest written approach is evaluated after you finish. Submitting one never replaces the other."
                         : "Run checks the examples. Submit evaluates all examples and hidden tests. Only your latest submission for this problem counts."}
                     </span>
                   </div>
@@ -702,9 +797,9 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
                 <div className="question-content">
                   <h2>Your submissions</h2>
                   <p className="muted">
-                    For this problem. Each submission replaces the previous
-                    one: only your latest submission counts. Example runs never
-                    count.
+                    {allowWritten
+                      ? "Your latest code and your latest written approach for this problem will both be evaluated. A new submission replaces only your earlier one of the same kind. Example runs are never evaluated as your answer."
+                      : "For this problem. Each submission replaces the previous one: only your latest submission counts. Example runs never count."}
                   </p>
                   {attempt.submissions.filter((s) => s.problem_id === selected)
                     .length ? (
@@ -725,8 +820,14 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
                                 ? "Written approach"
                                 : langNames[s.language]}{" "}
                               · {time(s.created_at)}
-                              {chosenAnswer?.submission_id === s.id &&
-                                " · Latest submission · counts"}
+                              {allowWritten
+                                ? chosen.code?.submission_id === s.id
+                                  ? " · Latest code · will be evaluated"
+                                  : chosen.written?.submission_id === s.id
+                                    ? " · Latest written approach · will be evaluated"
+                                    : ""
+                                : chosenAnswer?.submission_id === s.id &&
+                                  " · Latest submission · counts"}
                               {s.mode === "run" && " · Does not count"}
                             </small>
                           </div>
@@ -788,14 +889,17 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
                       </button>
                     </div>
                     <p className="solution-mode-note">
-                      Your drafts stay separate. Only submitting replaces your
-                      answer.
+                      Your code and written drafts are saved separately.
                     </p>
                     <div className="selected-answer-note" role="status">
                       <ShieldCheck size={14} />
-                      {chosenAnswer
-                        ? `Latest submitted answer: ${chosenAnswer.kind === "written" ? "written approach" : "code"} · this one counts.`
-                        : "No submitted answer for this problem yet."}
+                      {chosen.code && chosen.written
+                        ? "Submitted: code and written approach. Both will be evaluated."
+                        : chosen.code
+                          ? "Submitted: code. You can also submit a written approach."
+                          : chosen.written
+                            ? "Submitted: written approach. You can also submit your code."
+                            : "Nothing submitted for this problem yet."}
                     </div>
                   </div>
                 )}
@@ -876,7 +980,8 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
                 {writtenCount === 1 ? "answer" : "answers"}
               </span>
               <p>
-                Each problem counts once, using its latest submitted answer.
+                Your latest code and your latest written approach for each
+                problem are both evaluated.
               </p>
             </div>
           )}
@@ -942,7 +1047,7 @@ export default function CodingRound({ attempt, setAttempt, refresh, logout, now,
               </li>
               <li>
                 {allowWritten
-                  ? "Each problem counts once: your latest submission, code or written. Submitting again replaces your earlier submission; switching editors does not change it."
+                  ? "Your latest code and your latest written approach for each problem are both evaluated. Submitting again replaces only your earlier submission of the same kind; switching editors does not change it."
                   : "Each problem uses your latest submission. Submitting again replaces your earlier submission."}
               </li>
               {allowWritten && (
@@ -1022,14 +1127,13 @@ const WrittenDesk = forwardRef(function WrittenDesk(
     submittedText = useRef(null),
     retryRequest = useRef(null),
     textarea = useRef(null);
-  const chosen = answerMode(attempt, problem.id),
+  const chosen = counted(attempt, problem.id).written,
     selectedSubmission = attempt.submissions.find(
       (s) => s.id === chosen?.submission_id,
     ),
-    currentWritten =
-      chosen?.kind === "written"
-        ? selectedSubmission || submitted || { status: chosen.status }
-        : null;
+    currentWritten = chosen
+      ? selectedSubmission || submitted || { status: chosen.status }
+      : null;
   const saveNow = useCallback(() => {
     const task = async () => {
       if (textRef.current === lastSaved.current || !writable) return;
@@ -1149,7 +1253,9 @@ const WrittenDesk = forwardRef(function WrittenDesk(
     setSending(true);
     onSubmissionBusy?.(true);
     setSubmitError("");
-    const replaced = Boolean(answerMode(attempt, problem.id));
+    const before = counted(attempt, problem.id),
+      replaced = Boolean(before.written),
+      other = Boolean(before.code);
     const old = retryRequest.current,
       request =
         old?.text === source
@@ -1175,7 +1281,13 @@ const WrittenDesk = forwardRef(function WrittenDesk(
       } catch {}
       if (mounted.current) {
         setSubmitted(answer);
-        setNotice({ kind: "written", at: Date.now(), replaced });
+        setNotice({
+          kind: "written",
+          at: Date.now(),
+          replaced,
+          other,
+          withWritten: true,
+        });
       }
       await saveNow().catch(() => {});
       await refresh();
@@ -1330,8 +1442,8 @@ const WrittenDesk = forwardRef(function WrittenDesk(
             </strong>
             <p>
               {changedAfterSubmit
-                ? "You have changed your draft since submitting. Submit again to make it your latest answer; until then, your earlier submission counts."
-                : "Your latest submitted answer is the one that counts for this problem. Editing or changing editors does not change it; submit again to replace it."}
+                ? "You have changed your written approach since submitting. Submit again to have the new version evaluated. Until then, your earlier one is kept."
+                : "This is your latest written approach. It will be evaluated after you finish. Submitting code doesn't change it; submit a new written approach to replace it."}
             </p>
           </div>
         </div>
@@ -1377,6 +1489,7 @@ const CodeDesk = forwardRef(function CodeDesk(
   },
   ref,
 ) {
+  const withWritten = Boolean(attempt.assessment.allow_written);
   const draft = attempt.drafts.find(
       (d) => d.problem_id === problem.id && d.language === language,
     ),
@@ -1522,7 +1635,8 @@ const CodeDesk = forwardRef(function CodeDesk(
     onSubmissionBusy?.(true);
     setExecutionError("");
     setConsoleTab("results");
-    const replaced = mode === "submit" && Boolean(answerMode(attempt, problem.id));
+    const before = counted(attempt, problem.id),
+      replaced = mode === "submit" && Boolean(before.code);
     const source = codeRef.current;
     const old = retryRequest.current;
     const request =
@@ -1543,7 +1657,13 @@ const CodeDesk = forwardRef(function CodeDesk(
       });
       setJob(j);
       if (mode === "submit")
-        setNotice({ kind: "code", at: Date.now(), replaced });
+        setNotice({
+          kind: "code",
+          at: Date.now(),
+          replaced,
+          other: Boolean(before.written),
+          withWritten,
+        });
       retryRequest.current = null;
       saveNow().catch(() => {});
       refresh();
@@ -1807,16 +1927,16 @@ const CodeDesk = forwardRef(function CodeDesk(
               <div>
                 <b>
                   {job?.mode === "submit" && !jobBusy
-                    ? "Your latest solution is submitted."
+                    ? withWritten
+                      ? "Your code is submitted."
+                      : "Your latest solution is submitted."
                     : job?.status === "running"
                       ? "Putting your logic to the test…"
                       : "Your code is safely in line."}
                 </b>
                 <p>
                   {job?.mode === "submit" && !jobBusy
-                    ? job.status === "running"
-                      ? "Running every test now. Only your latest submission for this problem counts."
-                      : "It is queued for evaluation. Only your latest submission for this problem counts."
+                    ? `${job.status === "running" ? "Running every test now." : "It is queued for evaluation."} ${withWritten ? "Your latest code for this problem is the one evaluated." : "Only your latest submission for this problem counts."}`
                     : "Evaluations continue if you move to another problem. Your deadline does not affect code already submitted."}
                 </p>
               </div>
@@ -1826,8 +1946,10 @@ const CodeDesk = forwardRef(function CodeDesk(
               <p className={`result-context ${job.mode === "submit" ? "counts" : ""}`}>
                 {job.mode === "submit" ? (
                   <>
-                    <ShieldCheck size={14} /> Latest submission · this is the
-                    one that counts for this problem
+                    <ShieldCheck size={14} />{" "}
+                    {withWritten
+                      ? "Latest code · this is the code evaluated for this problem"
+                      : "Latest submission · this is the one that counts for this problem"}
                   </>
                 ) : (
                   <>

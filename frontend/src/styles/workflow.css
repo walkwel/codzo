@@ -1216,6 +1216,63 @@
   padding: 8px 14px;
   font-size: 13px;
 }
+/* Written approaches allowed: one row for the code, one for the written approach. */
+.latest-solution-answer {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ink-150);
+  border-radius: 12px;
+  background: #fff;
+}
+.latest-solution-answer.none {
+  border-style: dashed;
+  background: transparent;
+}
+.latest-solution-answer.failed {
+  border-color: var(--rose-200);
+}
+.latest-solution-answer-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.latest-solution-kind {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 8px;
+  min-width: 180px;
+  color: var(--ink-900);
+}
+.latest-solution-kind > svg {
+  flex-shrink: 0;
+  color: var(--royal-600);
+}
+.latest-solution-kind b {
+  font-family: var(--font-heading);
+  font-size: 13.5px;
+  font-weight: 800;
+}
+.latest-solution-kind small {
+  color: var(--ink-500);
+  font-size: 12px;
+}
+.latest-solution-answer-score {
+  min-width: 84px;
+  color: var(--ink-900);
+  font-family: var(--font-heading);
+  font-size: 15px;
+  font-weight: 800;
+  text-align: right;
+  white-space: nowrap;
+}
+.latest-solution-answer-score small {
+  color: var(--ink-400);
+  font-size: 12px;
+  font-weight: 700;
+}
 
 /* ---------------------------------------------------------------- narrow layouts */
 @media (max-width: 1000px) {
@@ -1402,6 +1459,22 @@
   }
   .latest-solution-alert > span {
     min-width: 0;
+  }
+  /* The code and written rows flatten too: a rule between them, no inner frame. */
+  .latest-solution-answer {
+    padding: 12px 0 0;
+    border: 0;
+    border-top: 1px dashed var(--ink-150);
+    border-radius: 0;
+    background: none;
+  }
+  .latest-solution-kind {
+    flex: 1 1 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .latest-solution-answer-score {
+    margin-left: auto;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -565,3 +565,97 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Both approaches are evaluated: a banner above the desk. It pulses gently (one
+   cycle every 1.6 s, far below three flashes a second) until the candidate
+   presses Got it, then stays as one calm line. */
+.both-approaches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 14px;
+  padding: 10px 12px 10px 16px;
+  border: 1px solid var(--gold-300);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(90deg, transparent 0%, rgb(255 255 255 / 0%) 35%, #fff 90%) var(--gold-100);
+  color: var(--royal-800);
+  box-shadow: var(--shadow);
+  animation: rise 0.4s var(--ease-out) backwards;
+}
+.both-approaches-star {
+  flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: 1px;
+  color: var(--gold-600);
+  font-size: 19px;
+  line-height: 1;
+}
+.both-approaches > div {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.both-approaches strong {
+  display: block;
+  color: var(--royal-800);
+  font-family: var(--font-heading);
+  font-size: 14px;
+  font-weight: 800;
+}
+.both-approaches p {
+  margin: 1px 0 0;
+  color: var(--ink-700);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.both-approaches .btn {
+  flex-shrink: 0;
+  margin-left: auto;
+  min-height: 34px;
+  padding: 6px 16px;
+  border-color: var(--gold-400);
+  color: var(--royal-800);
+  font-size: 13px;
+}
+.both-approaches.pulsing {
+  border-color: var(--gold-500);
+  animation:
+    rise 0.4s var(--ease-out) backwards,
+    both-approaches-pulse 1.6s ease-in-out 0.4s infinite;
+}
+.both-approaches.calm {
+  padding: 7px 16px;
+  box-shadow: none;
+}
+.both-approaches.calm p {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 12.5px;
+}
+.both-approaches.calm b {
+  color: var(--royal-800);
+  font-family: var(--font-heading);
+  font-weight: 800;
+}
+@keyframes both-approaches-pulse {
+  0%,
+  100% {
+    border-color: var(--gold-400);
+    background-color: var(--gold-100);
+    box-shadow: 0 0 0 0 rgb(199 150 53 / 0%), var(--shadow);
+  }
+  50% {
+    border-color: var(--gold-600);
+    background-color: var(--gold-200);
+    box-shadow: 0 0 0 5px rgb(199 150 53 / 26%), var(--shadow);
+  }
+}
+/* No motion wanted: a steady highlight instead of the pulse. */
+@media (prefers-reduced-motion: reduce) {
+  .both-approaches.pulsing {
+    animation: none;
+    border-color: var(--gold-600);
+    background-color: var(--gold-200);
+    box-shadow: 0 0 0 3px rgb(199 150 53 / 26%), var(--shadow);
+  }
+}

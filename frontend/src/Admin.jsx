@@ -1576,7 +1576,7 @@ function Candidates({ reports = false }) {
             </h2>
             <p>
               {reports
-                ? "Each problem is scored on its latest submission. Written AI marks remain provisional until reviewed."
+                ? "Each problem counts its latest code or its latest written approach, whichever scores higher. Written AI marks remain provisional until reviewed."
                 : "Progress is refreshed every 15 seconds."}
             </p>
           </div>
@@ -1743,7 +1743,7 @@ function CodeQueue({ assessmentId, onChanged }) {
         <div>
           <h2>Code evaluation</h2>
           <p>
-            Only each problem's latest submission is evaluated and counted.
+            Each problem's latest code is evaluated.
             {data.pending && data.oldest_pending_seconds ? ` Oldest waiting ${Math.max(1, Math.round(data.oldest_pending_seconds / 60))} min.` : ""}
           </p>
         </div>
@@ -2063,14 +2063,16 @@ function CandidateDetail({ detail, onClose, onUpdated }) {
             <>
               <p className="latest-solutions-note">
                 <ShieldCheck size={15} />
-                One card per problem: the candidate's latest submission, the
-                only one that counts. Submitting again replaced any earlier one.
+                {detail.assessment?.allow_written
+                  ? "One card per problem with the candidate's latest code and latest written approach. Both are evaluated and the problem counts the higher. A new submission replaced only the earlier one of the same kind."
+                  : "One card per problem: the candidate's latest submission, the only one that counts. Submitting again replaced any earlier one."}
               </p>
               {solutions.map((solution, i) => (
                 <LatestSolution
                   key={solution.problem_id}
                   index={i}
                   solution={solution}
+                  allowWritten={Boolean(detail.assessment?.allow_written)}
                   candidate={c}
                   problem={detail.problems?.find((p) => p.id === solution.problem_id)}
                   onUpdated={onUpdated}
@@ -2399,28 +2401,102 @@ function RoundScores({ candidate: c, flow, solutions = [] }) {
   );
 }
 
-// One assigned problem and the candidate's latest submission for it: what it
-// is, where its evaluation stands, and the points it earns.
-function LatestSolution({ index, solution, candidate, problem, onUpdated }) {
+// Where one evaluated answer stands: its badge tone and label.
+const answerBadge = (state, s) => {
+  const result = s?.result;
+  return state === "scored"
+    ? s?.kind === "written"
+      ? ["green", "Human reviewed"]
+      : [result?.verdict === "ACCEPTED" ? "green" : "amber", `${result?.passed ?? 0}/${result?.total ?? 0} tests passed`]
+    : state === "review"
+      ? ["amber", "AI graded · review needed"]
+      : state === "pending"
+        ? ["amber", s?.status === "awaiting_finish" ? "Graded after the test" : "Evaluating"]
+        : state === "failed"
+          ? ["rose", "Evaluation failed"]
+          : ["gray", "Not submitted"];
+};
+
+// One assigned problem. When written approaches are allowed, its latest code and
+// its latest written approach are both evaluated (one row each) and the problem
+// counts the higher; otherwise the card shows its latest submission.
+function LatestSolution({ index, solution, candidate, problem, onUpdated, allowWritten }) {
   const s = solution.submission;
   const written = s?.kind === "written";
-  const result = s?.result;
+  const split = Boolean(allowWritten) && ("code" in solution || "written" in solution);
+  const both = Boolean(solution.code && solution.written);
+  const states = [solution.code, solution.written].filter(Boolean).map((part) => part.state);
+  const waiting = split ? states.length > 0 && states.every((state) => state === "pending") : solution.state === "pending";
+  const provisional = split ? states.some((state) => state === "pending" || state === "review") : solution.state === "review";
+  const [tone, label] = answerBadge(solution.state, s);
+  const drafts = (solution.draft_languages || []).map((l) => (l === "written" ? "written" : langNames[l] || l));
+  return (
+    <section className={`latest-solution ${solution.state}`}>
+      <header className="latest-solution-head">
+        <span className="latest-solution-index">{String(index + 1).padStart(2, "0")}</span>
+        <div className="latest-solution-title">
+          <b>{problem?.title || solution.problem_id}</b>
+          <small>
+            {both
+              ? "Latest code and latest written approach · both evaluated"
+              : s
+                ? `Latest submission · ${written ? "Written approach" : langNames[s.language] || s.language} · ${date(s.created_at)}, ${time(s.created_at)}`
+                : drafts.length
+                  ? `No submission · draft saved (${drafts.join(", ")}), not scored`
+                  : "No submission"}
+          </small>
+        </div>
+        {!split && <Badge tone={tone}>{label}</Badge>}
+        <div className="latest-solution-score">
+          <b>
+            {waiting ? "—" : Number(solution.earned || 0).toFixed(1)}
+            <span> / {solution.points}</span>
+          </b>
+          <small>
+            {waiting
+              ? "pts · pending"
+              : solution.state === "none"
+                ? "pts"
+                : `pts · ${Number(solution.score || 0).toFixed(0)}%${both ? " · higher of code and written" : ""}${provisional ? " · provisional" : ""}`}
+          </small>
+        </div>
+      </header>
+      {split ? (
+        ["code", "written"].map((kind) => (
+          <SolutionAnswer
+            key={kind}
+            kind={kind}
+            answer={solution[kind]}
+            points={solution.points}
+            candidate={candidate}
+            problem={problem}
+            onUpdated={onUpdated}
+          />
+        ))
+      ) : (
+        <SolutionAnswer
+          bare
+          kind={written ? "written" : "code"}
+          answer={s ? solution : null}
+          points={solution.points}
+          candidate={candidate}
+          problem={problem}
+          onUpdated={onUpdated}
+        />
+      )}
+    </section>
+  );
+}
+
+// One evaluated answer of a problem, its code or its written approach, with its
+// own status, marks and actions. ``bare`` leaves out the row heading.
+function SolutionAnswer({ kind, answer, points, candidate, problem, onUpdated, bare = false }) {
+  const s = answer?.submission;
+  const state = answer?.state || "none";
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [success, setSuccess] = useState("");
-  const [tone, label] =
-    solution.state === "scored"
-      ? written
-        ? ["green", "Human reviewed"]
-        : [result?.verdict === "ACCEPTED" ? "green" : "amber", `${result?.passed ?? 0}/${result?.total ?? 0} tests passed`]
-      : solution.state === "review"
-        ? ["amber", "AI graded · review needed"]
-        : solution.state === "pending"
-          ? ["amber", s?.status === "awaiting_finish" ? "Graded after the test" : "Evaluating"]
-          : solution.state === "failed"
-            ? ["rose", "Evaluation failed"]
-            : ["gray", "Not submitted"];
-  const drafts = (solution.draft_languages || []).map((l) => (l === "written" ? "written" : langNames[l] || l));
+  const [tone, label] = answerBadge(state, s);
   const rerun = async () => {
     setBusy(true);
     setError("");
@@ -2435,36 +2511,9 @@ function LatestSolution({ index, solution, candidate, problem, onUpdated }) {
       setBusy(false);
     }
   };
-  return (
-    <section className={`latest-solution ${solution.state}`}>
-      <header className="latest-solution-head">
-        <span className="latest-solution-index">{String(index + 1).padStart(2, "0")}</span>
-        <div className="latest-solution-title">
-          <b>{problem?.title || solution.problem_id}</b>
-          <small>
-            {s
-              ? `Latest submission · ${written ? "Written approach" : langNames[s.language] || s.language} · ${date(s.created_at)}, ${time(s.created_at)}`
-              : drafts.length
-                ? `No submission · draft saved (${drafts.join(", ")}), not scored`
-                : "No submission"}
-          </small>
-        </div>
-        <Badge tone={tone}>{label}</Badge>
-        <div className="latest-solution-score">
-          <b>
-            {solution.state === "pending" ? "—" : Number(solution.earned || 0).toFixed(1)}
-            <span> / {solution.points}</span>
-          </b>
-          <small>
-            {solution.state === "pending"
-              ? "pts · pending"
-              : solution.state === "none"
-                ? "pts"
-                : `pts · ${Number(solution.score || 0).toFixed(0)}%${solution.state === "review" ? " · provisional" : ""}`}
-          </small>
-        </div>
-      </header>
-      {solution.state === "failed" && s && !written && (
+  const body = (
+    <>
+      {state === "failed" && s && kind === "code" && (
         <div className="latest-solution-alert">
           <AlertTriangle size={17} />
           <span>
@@ -2479,7 +2528,29 @@ function LatestSolution({ index, solution, candidate, problem, onUpdated }) {
       <Alert>{error}</Alert>
       <Alert success>{success}</Alert>
       {s && <SubmissionDetail submission={s} candidate={candidate} problem={problem} onUpdated={onUpdated} latest />}
-    </section>
+    </>
+  );
+  if (bare) return body;
+  return (
+    <div className={`latest-solution-answer ${state}`}>
+      <div className="latest-solution-answer-head">
+        <span className="latest-solution-kind">
+          {kind === "written" ? <FileText size={16} /> : <FileCode2 size={16} />}
+          <b>{kind === "written" ? "Written approach" : "Code"}</b>
+          <small>
+            {s
+              ? `${kind === "code" ? `${langNames[s.language] || s.language} · ` : ""}${date(s.created_at)}, ${time(s.created_at)}`
+              : "Not submitted"}
+          </small>
+        </span>
+        <Badge tone={tone}>{label}</Badge>
+        <span className="latest-solution-answer-score">
+          {state === "pending" ? "—" : Number(answer?.earned || 0).toFixed(1)}
+          <small> / {points}</small>
+        </span>
+      </div>
+      {body}
+    </div>
   );
 }
 
@@ -2493,7 +2564,9 @@ function SubmissionDetail({ submission: s, candidate, problem, onUpdated, latest
           selectedAnswer.submission_id === s.id
         : null))
     : s.mode === "submit" &&
-      (!selectedAnswer || selectedAnswer.kind === "code");
+      (selectedAnswer && typeof selectedAnswer === "object" && "code" in selectedAnswer
+        ? Boolean(s.is_selected)
+        : !selectedAnswer || selectedAnswer.kind === "code");
   const grade = s.result;
   return (
     <details
@@ -3176,7 +3249,7 @@ function Guide() {
           {
             icon: BarChart3,
             title: "5. Review the whole picture",
-            text: "Aptitude is scored on the server by section and overall; correct a disputed question for everyone with an audited reason. Each coding problem counts the candidate's latest submission: inspect it with its code, written reasoning and AI evidence, and review each provisional written grade. Filter, sort and export the same view. Hiring decisions stay with your team; integrity events are context.",
+            text: "Aptitude is scored on the server by section and overall; correct a disputed question for everyone with an audited reason. Each coding problem evaluates the candidate's latest code and latest written approach and counts the higher: inspect each with its code, written reasoning and AI evidence, and review each provisional written grade. Filter, sort and export the same view. Hiring decisions stay with your team; integrity events are context.",
           },
           {
             icon: ShieldCheck,

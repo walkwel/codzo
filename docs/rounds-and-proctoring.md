@@ -39,6 +39,15 @@ a clear message instead of appearing blank to candidates; the candidate page als
 notice if a figure ever fails to load. Through the API, `same_for_all_sets` defaults to
 `false` (per-set questions); the wizard defaults it to `true`.
 
+Within one assessment, each coding problem, and each aptitude question of a set's own list,
+belongs to one set only (a shared aptitude list for every set is the exception). In the
+wizard, what one set holds is hidden from the other sets' pickers, with a note such as
+"50 questions used in Set A are hidden"; unticking an item makes it available to the other
+sets at once. A draft saved before this rule that still shares an item shows **Also in
+Set B** on it and a warning, and the server refuses to save or publish it until each item
+is in one set. Published assessments cannot change, so running and finished drives are
+untouched.
+
 ## Candidate flow
 
 1. **Join** with the access code, name, roll number, course, phone number and email
@@ -77,10 +86,12 @@ notice if a figure ever fails to load. Through the API, `same_for_all_sets` defa
 5. **Round 2 – coding**: the existing desk, now with its own round timer. A short guided
    tour opens as the round starts (once per attempt; *Skip tour*, or replay it from Help):
    reading the problem, writing code in any offered language, **Run code** (examples only,
-   never scored), **Submit solution** (all tests; only the latest submission counts), the
-   results console and, when written answers are allowed, the written approach and
-   **Submit written answer**. Every submission is confirmed with a notice that the latest
-   submission is the one that counts.
+   never scored), **Submit solution** (all tests; the latest code replaces the earlier
+   code), the results console and, when written answers are allowed, the written approach
+   and **Submit written answer**. Every submission is confirmed with a notice of what it
+   replaced. When written answers are allowed, the latest code and the latest written
+   approach are both evaluated, and a banner above the desk says candidates can submit
+   code, a written approach, or both, until the candidate presses **Got it**.
 6. **Finish** – ends the assessment; the candidate can request to continue if it was
    finished by mistake.
 
@@ -212,8 +223,9 @@ coding score and the overall total, plus round status and secure-window exits. A
 question can be corrected for everyone (change the correct option, award marks to all, or
 exclude it); every correction needs a reason and is audited. The CSV export includes the
 round scores. A candidate's report shows the score of each round and one card per coding
-problem with its latest submission (the only one that counts; a new submission replaces and
-removes the earlier one), its state and the points it earns. A submission the sandbox could
+problem with its latest submission (a new submission replaces and removes the earlier one of
+the same kind), its state and the points it earns; when written answers are allowed, the
+card has a Code row and a Written approach row and counts the higher of the two. A submission the sandbox could
 not evaluate is shown as **Evaluation failed**, not as a wrong answer, and can be run again
 from the card; **Reports** also lists the round's failed code evaluations and requeues them
 all at once (for example after a sandbox outage).

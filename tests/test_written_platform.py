@@ -129,33 +129,46 @@ def test_written_submission_is_immutable_idempotent_authorized_and_waits_for_fin
     assert value["written_pending"] == 1 and value["score"] == 0 and value["grade_status"] == "pending"
 
 
-def test_latest_submission_alone_counts_runs_and_drafts_do_not_switch_it(written):
+def test_latest_code_and_latest_written_both_count_runs_and_drafts_do_not_switch_them(written):
     platform, _ = written
     candidate, attempt, _ = join(platform, written_assessment(written))
     code = submit(candidate).json()
     complete_code(platform, code["id"], 90)
     first = write(candidate).json()
     own = candidate.get(PREFIX + "/candidate/attempt").json()
-    assert own["score"] == 0 and own["set"]["problems"][0]["answer_mode"] == "written"
-    # Submitting replaces the problem's earlier answer: the code submission is removed.
-    assert candidate.get(PREFIX + f"/candidate/submissions/{code['id']}").status_code == 404
+    # The written approach is added beside the code: a submission replaces only its own kind.
+    assert candidate.get(PREFIX + f"/candidate/submissions/{code['id']}").status_code == 200
+    mode = own["answer_modes"]["two-sum"]
+    assert mode["kind"] == "written" and own["set"]["problems"][0]["answer_mode"] == "written"
+    assert mode["code"]["submission_id"] == code["id"] and mode["written"]["submission_id"] == first["id"]
+    assert mode["written"]["status"] == "awaiting_finish"
+    assert own["score"] == 90  # while the test runs, the written grade stays hidden: the code's marks show
     run = submit(candidate, "run-with-written", mode="run").json()
     complete_code(platform, run["id"], 100)
-    assert candidate.get(PREFIX + "/candidate/attempt").json()["answer_modes"]["two-sum"]["kind"] == "written"
+    assert candidate.get(PREFIX + "/candidate/attempt").json()["answer_modes"]["two-sum"]["code"]["submission_id"] == code["id"]
     second = write(candidate, "written-revision-002", response="Refined hash map approach").json()
     assert candidate.get(PREFIX + f"/candidate/submissions/{first['id']}").status_code == 404
+    assert candidate.get(PREFIX + f"/candidate/submissions/{code['id']}").status_code == 200
     final_code = submit(candidate, "final-code-request").json()
     complete_code(platform, final_code["id"], 50)
     own = candidate.get(PREFIX + "/candidate/attempt").json()
-    assert own["score"] == 50  # the latest submission counts, not the best one
+    assert own["score"] == 50  # the latest code counts, not the best one
     assert own["answer_modes"]["two-sum"]["kind"] == "code"
-    assert candidate.get(PREFIX + f"/candidate/submissions/{second['id']}").status_code == 404
-    # What remains: the one submitted answer and the latest example run.
-    assert sorted((s["mode"], s["id"]) for s in own["submissions"]) == sorted([("run", run["id"]), ("submit", final_code["id"])])
+    assert candidate.get(PREFIX + f"/candidate/submissions/{code['id']}").status_code == 404
+    assert candidate.get(PREFIX + f"/candidate/submissions/{second['id']}").status_code == 200
+    # What remains: the latest code, the latest written approach and the latest example run.
+    assert sorted((s["mode"], s["id"]) for s in own["submissions"]) == sorted(
+        [("run", run["id"]), ("submit", final_code["id"]), ("submit", second["id"])])
+    assert {s["id"] for s in own["submissions"] if s["is_selected"]} == {final_code["id"], second["id"]}
     candidate.post(PREFIX + "/candidate/finalize")
-    assert EvaluationWorkers(platform.app).claim("written") is None
+    workers = EvaluationWorkers(platform.app)
+    job = workers.claim("written")
+    assert job.id == second["id"]  # only the latest written approach is graded
+    asyncio.run(workers.evaluate(job))  # the grader double gives 62
+    assert workers.claim("written") is None
     data = report(platform, attempt["id"])["candidate"]
-    assert data["code_score"] == 50 and data["written_score"] == 0 and data["answer_mode"] == "code"
+    assert data["code_score"] == 50 and data["written_score"] == 62 and data["answer_mode"] == "mixed"
+    assert data["coding_score"] == data["score"] == 62  # the problem counts the higher of the two
 
 
 def test_only_latest_written_revision_graded_after_finish_with_frozen_guidance(written, monkeypatch):
@@ -436,7 +449,7 @@ def test_finalize_and_written_save_race_has_one_consistent_winner(written):
     assert workers.claim("written") is None and len(grader.calls) == 1
 
 
-def test_written_provider_failure_does_not_fall_back_to_previous_code_score(written):
+def test_written_provider_failure_awards_no_written_marks_and_the_code_still_counts(written):
     platform, grader = written
     candidate, attempt, _ = join(platform, written_assessment(written))
     code = submit(candidate).json()
@@ -447,8 +460,10 @@ def test_written_provider_failure_does_not_fall_back_to_previous_code_score(writ
     workers = EvaluationWorkers(platform.app)
     asyncio.run(workers.evaluate(workers.claim("written")))
     data = report(platform, attempt["id"])
-    assert data["candidate"]["score"] == 0 and data["candidate"]["written_failed"] == 1
-    assert data["candidate"]["score_provisional"] and data["candidate"]["answer_mode"] == "written"
+    assert data["candidate"]["written_score"] == 0 and data["candidate"]["written_failed"] == 1
+    assert data["candidate"]["code_score"] == data["candidate"]["score"] == 100  # the code was evaluated too
+    assert data["candidate"]["score_provisional"] and data["candidate"]["grade_status"] == "needs_attention"
+    assert data["candidate"]["answer_mode"] == "mixed"
     assert next(s for s in data["submissions"] if s["id"] == job["id"])["result"] is None
 
 
@@ -538,20 +553,23 @@ def test_reviewed_mixed_response_stays_provisional_while_code_is_pending(written
 def test_replaced_code_and_sample_runs_do_not_make_written_score_provisional(written):
     platform, _ = written
     candidate, attempt, _ = join(platform, written_assessment(written))
-    old_code = submit(candidate).json()
+    old_code = submit(candidate).json()  # never evaluated: the newer code replaces it
+    newer = submit(candidate, "newer-code").json()
+    complete_code(platform, newer["id"], 30)
     sample_run = submit(candidate, "sample-run-ignore", mode="run").json()
     selected = write(candidate).json()
     candidate.post(PREFIX + "/candidate/finalize")
     platform.admin.put(PREFIX + f"/admin/submissions/{selected['id']}/written-review",
                        json={"score": 50, "reason": "Reviewed independent written approach"})
     final = report(platform, attempt["id"])["candidate"]
-    assert final["answer_mode"] == "written" and final["code_pending"] == final["code_failed"] == 0
+    assert final["answer_mode"] == "mixed" and final["code_pending"] == final["code_failed"] == 0
     assert final["grade_status"] == "complete" and not final["score_provisional"]
     with platform.db.sessions.begin() as db:
-        assert db.get(Submission, old_code["id"]) is None  # replaced by the written answer
+        assert db.get(Submission, old_code["id"]) is None  # replaced by the newer code
         db.get(Submission, sample_run["id"]).status = "failed"
     final = report(platform, attempt["id"])["candidate"]
-    assert final["score"] == 50 and final["grade_status"] == "complete" and not final["score_provisional"]
+    assert (final["code_score"], final["written_score"], final["score"]) == (30, 50, 50)
+    assert final["grade_status"] == "complete" and not final["score_provisional"]
 
 
 def test_latest_failed_code_requires_attention_and_later_completion_resolves_it(written):

@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// The coding round's guided tour and its "latest submission counts" confirmations.
+// The coding round's guided tour, its submission confirmations and the banner
+// saying both approaches (code and written) are evaluated.
 // Like capture-environment.spec.js, this serves the built application with API
 // fixtures in the browser: no server, credentials, database or compiler needed.
 const ORIGIN = 'http://127.0.0.1:8098';
@@ -46,7 +47,7 @@ function detail(problem) {
 }
 
 // A small in-browser stand-in for the candidate API, enough for one coding round.
-async function fixture(page) {
+async function fixture(page, { allowWritten = true } = {}) {
   const state = { modes: {}, submissions: [], drafts: {}, posts: [], counter: 0 };
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -54,7 +55,7 @@ async function fixture(page) {
     id: 'coding-guide-attempt', status: 'in_progress', server_time: Date.now() / 1000, started_at: Date.now() / 1000 - 60,
     deadline: Date.now() / 1000 + 3600,
     candidate: { id: 'c1', name: 'Tour Test Candidate', roll_number: 'TOUR-001', course: 'B.Tech' },
-    assessment: { id: 'a1', title: 'Coding guide rehearsal', description: '', instructions: '', duration_minutes: 60, allow_written: true },
+    assessment: { id: 'a1', title: 'Coding guide rehearsal', description: '', instructions: '', duration_minutes: 60, allow_written: allowWritten },
     set: { name: 'Set A', problem_count: 2, problems: PROBLEMS.map((p) => ({ ...p, tags: [], languages: ['python'], examples: 1, hidden_tests: 10,
                                                                          best_score: 0, answer_mode: state.modes[p.id]?.kind,
                                                                          selected_submission_id: state.modes[p.id]?.submission_id })) },
@@ -88,10 +89,13 @@ async function fixture(page) {
                       language: written ? 'written' : body.language, mode: written ? 'submit' : body.mode,
                       status: written ? 'awaiting_finish' : 'queued', result: null, error: null, created_at: Date.now() / 1000 };
         state.posts.push(row);
-        // As on the server: a new submission replaces the problem's earlier one.
+        // As on the server: a new submission replaces the problem's earlier one of the
+        // same kind. Its latest code and its latest written approach both count.
         if (row.mode === 'submit') {
-          state.submissions = state.submissions.filter((s) => !(s.problem_id === row.problem_id && s.mode === 'submit'));
-          state.modes[row.problem_id] = { kind: row.kind, submission_id: row.id, status: row.status };
+          state.submissions = state.submissions.filter((s) => !(s.problem_id === row.problem_id && s.mode === 'submit' && s.kind === row.kind));
+          const counted = { code: null, written: null, ...state.modes[row.problem_id] };
+          state.modes[row.problem_id] = { ...counted, [row.kind]: { submission_id: row.id, status: row.status },
+                                          kind: row.kind, submission_id: row.id, status: row.status };
         }
         state.submissions = [row, ...state.submissions];
         return json(row, 202);
@@ -181,38 +185,143 @@ test('the coding round opens with a quick tour of what each part does', async ({
   expect(errors).toEqual([]);
 });
 
-test('every submission confirms that only the latest one counts', async ({ page }) => {
+test('every submission says what it replaced and that code and written approaches are both evaluated', async ({ page }) => {
   test.setTimeout(120_000);
   const { state, errors } = await fixture(page);
   await page.getByRole('dialog', { name: 'Coding round tour' }).getByRole('button', { name: 'Skip tour', exact: true }).click();
   const toast = page.locator('.submit-toast');
+  const note = page.locator('.selected-answer-note');
+  await expect(note).toContainText('Nothing submitted for this problem yet.');
   await page.getByRole('button', { name: 'Submit solution', exact: true }).click();
-  await expect(toast).toContainText('Your latest solution is submitted');
-  await expect(toast).toContainText('Only your latest submission for this problem counts.');
+  await expect(toast).toContainText('Your code is submitted');
+  await expect(toast).toContainText('You can also submit a written approach; both will be evaluated.');
   await expect(toast).not.toContainText('replaces');
-  await expect(page.locator('.result-context')).toContainText('Latest submission · this is the one that counts');
-  await expect(page.locator('.selected-answer-note')).toContainText('Latest submitted answer: code');
+  await expect(page.locator('.result-context')).toContainText('Latest code · this is the code evaluated for this problem');
+  await expect(note).toContainText('Submitted: code. You can also submit a written approach.');
   // The notice never blocks the desk: the editor switch works while it is shown.
   await page.getByRole('button', { name: 'Written approach', exact: true }).click();
   const notepad = page.getByRole('textbox', { name: 'Written approach editor', exact: true });
   await notepad.fill('Use a hash map from value to index. Check the complement before inserting. O(n) time, O(n) space.');
   await page.getByRole('button', { name: 'Submit written answer', exact: true }).click();
-  await expect(toast).toContainText('Your latest written answer is submitted');
-  await expect(toast).toContainText('It replaces your earlier submission for this problem.');
-  await expect(page.locator('.written-status')).toContainText('Your latest submitted answer is the one that counts');
-  await expect(page.locator('.selected-answer-note')).toContainText('Latest submitted answer: written approach');
+  // A written approach does not replace the code.
+  await expect(toast).toContainText('Your written approach is submitted');
+  await expect(toast).toContainText('Your code for this problem is kept and will be evaluated too.');
+  await expect(toast).not.toContainText('replaces');
+  await expect(page.locator('.written-status')).toContainText('This is your latest written approach. It will be evaluated after you finish.');
+  await expect(note).toContainText('Submitted: code and written approach. Both will be evaluated.');
+  await expect(page.locator('.question-list button.active .written-submission-badge')).toHaveText('Code + written');
+  // A changed written approach replaces only the earlier written approach.
+  await notepad.fill('Sort the indices by value, then walk two pointers inward. O(n log n) time, O(n) space.');
+  await expect(page.locator('.written-status')).toContainText('You have changed your written approach since submitting.');
+  await page.getByRole('button', { name: 'Submit written answer', exact: true }).click();
+  await expect(toast).toContainText('It replaces your earlier written approach for this problem.');
+  await expect(toast).toContainText('Your code for this problem is kept and will be evaluated too.');
   await page.getByRole('button', { name: 'Dismiss submission notice', exact: true }).click();
   await expect(toast).toHaveCount(0);
-  // An example run never claims to count.
+  // New code replaces only the earlier code.
   await page.getByRole('button', { name: 'Code', exact: true }).click();
+  await page.getByRole('button', { name: 'Submit solution', exact: true }).click();
+  await expect(toast).toContainText('It replaces your earlier code for this problem.');
+  await expect(toast).toContainText('Your written approach for this problem is kept and will be evaluated too.');
+  await page.getByRole('button', { name: 'Dismiss submission notice', exact: true }).click();
+  // An example run never claims to count.
   await page.getByRole('button', { name: 'Run code', exact: true }).click();
   await expect(page.locator('.result-context')).toContainText('Example run · checks the examples only, never your score');
   await expect(toast).toHaveCount(0);
   await page.getByRole('button', { name: 'Submissions', exact: true }).click();
-  await expect(page.locator('.question-content')).toContainText('only your latest submission counts');
-  expect(state.posts.map((p) => `${p.kind}:${p.mode}`)).toEqual(['code:submit', 'written:submit', 'code:run']);
+  const history = page.locator('.question-content');
+  await expect(history).toContainText('Your latest code and your latest written approach for this problem will both be evaluated.');
+  await expect(history.locator('.candidate-submission').filter({ hasText: 'Latest code · will be evaluated' })).toHaveCount(1);
+  await expect(history.locator('.candidate-submission').filter({ hasText: 'Latest written approach · will be evaluated' })).toHaveCount(1);
+  expect(state.posts.map((p) => `${p.kind}:${p.mode}`)).toEqual(['code:submit', 'written:submit', 'written:submit', 'code:submit', 'code:run']);
+  // Only the latest of each kind is kept, plus the example run.
+  expect(state.submissions.map((s) => `${s.kind}:${s.mode}`)).toEqual(['code:run', 'code:submit', 'written:submit']);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Run code', exact: true }).scrollIntoViewIfNeeded();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+  expect(errors).toEqual([]);
+});
+
+const pulse = (banner) =>
+  banner.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { name: style.animationName, duration: style.animationDuration };
+  });
+
+test('a pulsing banner says code, a written approach or both can be submitted until the candidate presses Got it', async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  const { errors } = await fixture(page);
+  await page.getByRole('dialog', { name: 'Coding round tour' }).getByRole('button', { name: 'Skip tour', exact: true }).click();
+  const banner = page.locator('.both-approaches');
+  await expect(banner).toHaveClass(/pulsing/);
+  await expect(banner).toContainText('Code, written approach, or both');
+  await expect(banner).toContainText('For each problem, submit your code, your written approach, or both, whichever suits you.');
+  // A gentle pulse: one cycle every 1.6 s, far below three flashes a second.
+  const animation = await pulse(banner);
+  expect(animation.name).toContain('both-approaches-pulse');
+  expect(animation.duration).toContain('1.6s');
+  await page.screenshot({ path: testInfo.outputPath('both-approaches-pulsing-1440.png') });
+  // The lab desktop: it fits above the desk without covering it.
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const [box, desk] = [await banner.boundingBox(), await page.locator('.coding-split').boundingBox()];
+  expect(box.x + box.width).toBeLessThanOrEqual(1366);
+  expect(box.y + box.height).toBeLessThanOrEqual(desk.y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1366);
+  await page.screenshot({ path: testInfo.outputPath('both-approaches-pulsing-1366.png') });
+  // Got it: the pulse stops and one calm line stays.
+  await banner.getByRole('button', { name: 'Got it', exact: true }).click();
+  await expect(banner).toHaveClass(/calm/);
+  await expect(banner).toContainText('Code, written approach, or both: submit whichever suits you.');
+  await expect(banner.getByRole('button')).toHaveCount(0);
+  expect((await pulse(banner)).name).not.toContain('both-approaches-pulse');
+  expect(await page.evaluate(() => localStorage.getItem('walkwel-both-approaches:coding-guide-attempt'))).toBe('seen');
+  await page.screenshot({ path: testInfo.outputPath('both-approaches-calm-1366.png') });
+  // Remembered for the attempt: a reload keeps it calm.
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Two Sum', exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(banner).toHaveClass(/calm/);
+  // A phone: the banner wraps within the screen.
+  await page.evaluate(() => localStorage.removeItem('walkwel-both-approaches:coding-guide-attempt'));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Two Sum', exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(banner).toHaveClass(/pulsing/);
+  const phone = await banner.boundingBox();
+  expect(phone.x).toBeGreaterThanOrEqual(0);
+  expect(phone.x + phone.width).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+  await page.screenshot({ path: testInfo.outputPath('both-approaches-pulsing-390.png') });
+  expect(errors).toEqual([]);
+});
+
+test('with reduced motion the banner is a steady highlight', async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const { errors } = await fixture(page);
+  await page.getByRole('dialog', { name: 'Coding round tour' }).getByRole('button', { name: 'Skip tour', exact: true }).click();
+  const banner = page.locator('.both-approaches');
+  await expect(banner).toHaveClass(/pulsing/);
+  expect((await pulse(banner)).name).toBe('none');
+  await page.screenshot({ path: testInfo.outputPath('both-approaches-reduced-motion.png') });
+  expect(errors).toEqual([]);
+});
+
+test('a code-only assessment shows no banner and keeps its wording', async ({ page }) => {
+  test.setTimeout(120_000);
+  const { errors } = await fixture(page, { allowWritten: false });
+  await page.getByRole('dialog', { name: 'Coding round tour' }).getByRole('button', { name: 'Skip tour', exact: true }).click();
+  await expect(page.locator('.both-approaches')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Written approach', exact: true })).toHaveCount(0);
+  const toast = page.locator('.submit-toast');
+  await page.getByRole('button', { name: 'Submit solution', exact: true }).click();
+  await expect(toast).toContainText('Your latest solution is submitted');
+  await expect(toast).toContainText('Only your latest submission for this problem counts.');
+  await expect(page.locator('.result-context')).toContainText('Latest submission · this is the one that counts');
+  await page.getByRole('button', { name: 'Dismiss submission notice', exact: true }).click();
+  await page.getByRole('button', { name: 'Submit solution', exact: true }).click();
+  await expect(toast).toContainText('It replaces your earlier submission for this problem.');
+  await page.getByRole('button', { name: 'Submissions', exact: true }).click();
+  await expect(page.locator('.question-content')).toContainText('only your latest submission counts');
+  await expect(page.locator('.question-content')).toContainText('Latest submission · counts');
   expect(errors).toEqual([]);
 });

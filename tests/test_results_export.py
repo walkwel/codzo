@@ -12,10 +12,10 @@ from test_rounds import answer, bank, paper, question, rounds_assessment, start
 from test_written_platform import complete_code, write, written, written_assessment  # noqa: F401  (fixture)
 
 COLUMNS = ["Name", "Roll number", "Email", "Aptitude marks", "Technical aptitude marks", "Aptitude + technical total",
-           "Coding marks", "Total marks", "Avg seconds per aptitude question", "Avg seconds per technical question",
-           "Coding time (minutes)", "IP address"]
-MARKS = COLUMNS[3:8]
-TIMES = COLUMNS[8:]
+           "Coding marks", "Written approach marks", "Total marks", "Avg seconds per aptitude question",
+           "Avg seconds per technical question", "Coding time (minutes)", "IP address"]
+MARKS = COLUMNS[3:9]
+TIMES = COLUMNS[9:]
 
 
 def results(platform, assessment_id, query=""):
@@ -58,13 +58,16 @@ def test_marks_split_into_aptitude_technical_and_coding(platform):
     join(platform, value, roll="21CS002", name="Ravi Kumar", email="ravi@example.edu")  # joined, never started
 
     header, rows = results(platform, value["id"])
+    # Written approaches are not allowed here: that column stays blank.
     assert header == ["Name", "Roll number", "Email", "Aptitude marks (out of 2)", "Technical aptitude marks (out of 2)",
-                      "Aptitude + technical total (out of 4)", "Coding marks (out of 100)", "Total marks (out of 104)", *TIMES]
-    assert {c: rows["21CS001"][c] for c in COLUMNS[:8]} == {
+                      "Aptitude + technical total (out of 4)", "Coding marks (out of 100)", "Written approach marks",
+                      "Total marks (out of 104)", *TIMES]
+    assert {c: rows["21CS001"][c] for c in COLUMNS[:9]} == {
         "Name": "Asha Verma", "Roll number": "21CS001", "Email": "asha@example.edu", "Aptitude marks": "0.75",
-        "Technical aptitude marks": "0.75", "Aptitude + technical total": "1.5", "Coding marks": "40", "Total marks": "41.5"}
+        "Technical aptitude marks": "0.75", "Aptitude + technical total": "1.5", "Coding marks": "40",
+        "Written approach marks": "", "Total marks": "41.5"}
     # Not started: zeros, out of the same marks as everyone else; no time and no coding time.
-    assert [rows["21CS002"][c] for c in MARKS] == ["0", "0", "0", "0", "0"]
+    assert [rows["21CS002"][c] for c in MARKS] == ["0", "0", "0", "0", "", "0"]
     assert [rows["21CS002"][c] for c in TIMES[:3]] == ["", "", ""]
     # The parts add up to the scores the reports page shows.
     shown = platform.admin.get(PREFIX + f"/admin/candidates/{attempt['id']}").json()["candidate"]
@@ -81,7 +84,7 @@ def test_marks_split_into_aptitude_technical_and_coding(platform):
     assert rows["21CS001"]["Technical aptitude marks"] == "1" and rows["21CS001"]["Aptitude + technical total"] == "1.75"
 
 
-def test_coding_marks_count_code_or_written_and_missing_rounds_stay_blank(written):
+def test_code_and_written_marks_have_their_own_columns_and_missing_rounds_stay_blank(written):
     platform, _ = written
     value = written_assessment(written)  # coding only, two-sum for 100 points; written answers allowed
     coder, _, _ = join(platform, value, roll="22IT001", name="=HYPERLINK(\"http://x\")", email="coder@example.edu")
@@ -90,14 +93,20 @@ def test_coding_marks_count_code_or_written_and_missing_rounds_stay_blank(writte
     writer, _, _ = join(platform, value, roll="22IT002", name="Meera Nair", email="meera@example.edu")
     write(writer)
     writer.post(PREFIX + "/candidate/finalize")
+    both, _, _ = join(platform, value, roll="22IT003", name="Ravi Kumar", email="ravi@example.edu")
+    complete_code(platform, submit(both, "ravi-code").json()["id"], 40)
+    write(both, "ravi-written")
+    both.post(PREFIX + "/candidate/finalize")
     workers = EvaluationWorkers(platform.app)
-    asyncio.run(workers.evaluate(workers.claim("written")))  # the grader double gives 62
+    for _ in range(2):
+        asyncio.run(workers.evaluate(workers.claim("written")))  # the grader double gives 62
 
     header, rows = results(platform, value["id"])
     assert header == ["Name", "Roll number", "Email", "Aptitude marks", "Technical aptitude marks", "Aptitude + technical total",
-                      "Coding marks (out of 100)", "Total marks (out of 100)", *TIMES]
-    assert [rows["22IT001"][c] for c in MARKS] == ["", "", "", "85", "85"]
-    assert [rows["22IT002"][c] for c in MARKS] == ["", "", "", "62", "62"]
+                      "Coding marks (out of 100)", "Written approach marks (out of 100)", "Total marks (out of 100)", *TIMES]
+    assert [rows["22IT001"][c] for c in MARKS] == ["", "", "", "85", "0", "85"]  # code only: written 0
+    assert [rows["22IT002"][c] for c in MARKS] == ["", "", "", "0", "62", "62"]  # written only: coding 0
+    assert [rows["22IT003"][c] for c in MARKS] == ["", "", "", "40", "62", "62"]  # both: the total counts the higher
     # No aptitude round: no aptitude times. Coding time is a number of minutes; the address is the test client's.
     assert [rows["22IT001"][c] for c in TIMES[:2]] == ["", ""]
     assert float(rows["22IT001"]["Coding time (minutes)"]) >= 0 and rows["22IT001"]["IP address"] == "testclient"
@@ -107,7 +116,7 @@ def test_coding_marks_count_code_or_written_and_missing_rounds_stay_blank(writte
     _, only = results(platform, value["id"], "&search=meera")
     assert list(only) == ["22IT002"]
     response = platform.admin.get(PREFIX + f"/admin/reports.csv?assessment_id={value['id']}&layout=results&sort=score_desc")
-    assert [row[1] for row in csv.reader(io.StringIO(response.text.lstrip("﻿")))][1:] == ["22IT001", "22IT002"]
+    assert [row[1] for row in csv.reader(io.StringIO(response.text.lstrip("﻿")))][1:] == ["22IT001", "22IT002", "22IT003"]
 
 
 def test_a_set_without_technical_questions_has_no_out_of_zero(platform):

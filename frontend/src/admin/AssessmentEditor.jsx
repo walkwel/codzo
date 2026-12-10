@@ -10,7 +10,7 @@ import {
   ChevronRight,
   ClipboardList,
   Code2,
-  Copy,
+  EyeOff,
   Layers3,
   LockKeyhole,
   MonitorUp,
@@ -174,7 +174,35 @@ export default function AssessmentEditor({ initial, onClose, onSaved }) {
     coding: coding.enabled ? s.problems.reduce((n, p) => n + Number(p.points || 0), 0) : 0,
     aptitude: aptitude.enabled ? (aptitude.same_for_all_sets ? aptitude.questions : s.aptitude).reduce((n, q) => n + Number(q.marks || 0), 0) : 0,
   }));
+  // Each coding problem, and each aptitude question of a set's own list, belongs
+  // to one set. taken: what the other sets hold (id -> their names), hidden from
+  // this set's pickers. shared: how many items drafts saved before the rule still
+  // keep in more than one set (the server refuses to save those).
+  const { taken, shared } = useMemo(() => {
+    const perSet = !aptitude.same_for_all_sets;
+    const others = (kind, key) => {
+      const held = new Map();
+      form.sets.forEach((s, i) => {
+        if (i === activeSet) return;
+        (s[kind] || []).forEach((entry) => held.set(entry[key], [...(held.get(entry[key]) || []), s.name]));
+      });
+      return held;
+    };
+    const overlap = (kind, key) => {
+      const count = new Map();
+      form.sets.forEach((s) => new Set((s[kind] || []).map((entry) => entry[key])).forEach((id) => count.set(id, (count.get(id) || 0) + 1)));
+      return [...count.values()].filter((n) => n > 1).length;
+    };
+    return {
+      taken: { aptitude: perSet ? others("aptitude", "question_id") : new Map(), problems: others("problems", "problem_id") },
+      shared: { aptitude: aptitude.enabled && perSet ? overlap("aptitude", "question_id") : 0, problems: coding.enabled ? overlap("problems", "problem_id") : 0 },
+    };
+  }, [form.sets, activeSet, aptitude.same_for_all_sets, aptitude.enabled, coding.enabled]);
   const warnings = [];
+  if (shared.aptitude)
+    warnings.push(`${shared.aptitude} aptitude ${shared.aptitude === 1 ? "question is" : "questions are"} in more than one set: keep each in one set only.`);
+  if (shared.problems)
+    warnings.push(`${shared.problems} coding ${shared.problems === 1 ? "problem is" : "problems are"} in more than one set: keep each in one set only.`);
   if (enabledSum > Number(form.duration_minutes))
     warnings.push(`Rounds add up to ${minutes(enabledSum)} but the overall time is ${minutes(Number(form.duration_minutes))}; later rounds will be shortened.`);
   if (coding.enabled && new Set(totals.map((t) => t.coding)).size > 1) warnings.push("Coding points differ between sets.");
@@ -415,11 +443,12 @@ export default function AssessmentEditor({ initial, onClose, onSaved }) {
                 selected={aptitudeList}
                 onChange={setAptitude}
                 shared={aptitude.same_for_all_sets}
-                onCopyToAll={!aptitude.same_for_all_sets && form.sets.length > 1 ? () => update("sets", form.sets.map((s) => ({ ...s, aptitude: [...current.aptitude] }))) : null}
+                taken={taken.aptitude}
                 setName={current.name}
               />
             ) : coding.enabled ? (
-              <ProblemPicker bank={bank} loading={bankLoading} error={bankError} reload={reloadBank} selected={current.problems} onChange={setProblems} written={form.allow_written} />
+              <ProblemPicker bank={bank} loading={bankLoading} error={bankError} reload={reloadBank} selected={current.problems} onChange={setProblems} written={form.allow_written}
+                             taken={taken.problems} />
             ) : null}
             {warnings.length > 0 && (
               <ul className="editor-warnings">
@@ -484,7 +513,28 @@ function RoundCard({ icon: Icon, title, text, config, onToggle, onDuration, chil
   );
 }
 
-function AptitudePicker({ bank, loading, error, reload, selected, onChange, shared, onCopyToAll, setName }) {
+// What another set holds is hidden from this set's picker: "50 questions used in
+// Set A are hidden."
+function HiddenNote({ items, taken, noun }) {
+  if (!items.length) return null;
+  const names = [...new Set(items.flatMap((id) => taken.get(id)))];
+  const where = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
+  const one = items.length === 1;
+  return (
+    <p className="form-note picker-hidden-note">
+      <EyeOff size={15} />
+      <span>
+        {items.length} {one ? noun : `${noun}s`} used in {where} {one ? "is" : "are"} hidden: each {noun} can be in only one set. Untick{" "}
+        {one ? "it" : "them"} there to use {one ? "it" : "them"} here.
+      </span>
+    </p>
+  );
+}
+
+// An item this set shares with another set (a draft saved before the rule).
+const AlsoIn = ({ names }) => (names ? <Badge tone="rose">Also in {names.join(", ")}</Badge> : null);
+
+function AptitudePicker({ bank, loading, error, reload, selected, onChange, shared, taken, setName }) {
   const [search, setSearch] = useState(""),
     [category, setCategory] = useState("");
   const categories = useMemo(() => [...new Set((bank || []).map((q) => q.category))], [bank]);
@@ -497,8 +547,11 @@ function AptitudePicker({ bank, loading, error, reload, selected, onChange, shar
         <span>The aptitude and technical bank is empty. Add or import questions under <b>Aptitude and technical bank</b>, then come back to build this round.</span>
       </div>
     );
-  const visible = bank.filter((q) => (!category || q.category === category) && (q.prompt + " " + q.options.join(" ")).toLowerCase().includes(search.toLowerCase()));
   const chosen = new Map(selected.map((q) => [q.question_id, q]));
+  const hidden = bank.filter((q) => taken.has(q.id) && !chosen.has(q.id)).map((q) => q.id);
+  const visible = bank.filter(
+    (q) => !(taken.has(q.id) && !chosen.has(q.id)) && (!category || q.category === category) && (q.prompt + " " + q.options.join(" ")).toLowerCase().includes(search.toLowerCase()),
+  );
   const total = selected.reduce((n, q) => n + Number(q.marks || 0), 0);
   return (
     <div className="aptitude-picker">
@@ -507,11 +560,6 @@ function AptitudePicker({ bank, loading, error, reload, selected, onChange, shar
           <b>{selected.length}</b> questions · <b>{total}</b> marks {shared ? "· shared by every set" : `· ${setName}`}
         </span>
         <div>
-          {onCopyToAll && (
-            <Button type="button" variant="ghost" icon={Copy} onClick={onCopyToAll}>
-              Copy to all sets
-            </Button>
-          )}
           <Button type="button" variant="ghost" icon={Check} onClick={() => onChange((list) => [...list, ...visible.filter((q) => !chosen.has(q.id)).map((q) => ({ question_id: q.id, marks: q.marks }))])}>
             Select all shown
           </Button>
@@ -531,6 +579,7 @@ function AptitudePicker({ bank, loading, error, reload, selected, onChange, shar
         </select>
         <SearchBox value={search} onChange={setSearch} placeholder="Search the aptitude and technical bank…" />
       </div>
+      <HiddenNote items={hidden} taken={taken} noun="question" />
       <div className="problem-picker">
         {visible.map((q) => {
           const entry = chosen.get(q.id);
@@ -546,6 +595,7 @@ function AptitudePicker({ bank, loading, error, reload, selected, onChange, shar
                 </span>
               </label>
               <Badge tone={q.difficulty === "Easy" ? "green" : q.difficulty === "Hard" ? "rose" : "amber"}>{q.difficulty}</Badge>
+              <AlsoIn names={taken.get(q.id)} />
               {entry && (
                 <label className="points-input">
                   <input aria-label={`Marks for question ${plain(q.prompt).slice(0, 30)}`} type="number" min={0.25} max={100} step={0.25} required value={entry.marks}
@@ -556,22 +606,25 @@ function AptitudePicker({ bank, loading, error, reload, selected, onChange, shar
             </div>
           );
         })}
-        {!visible.length && <p className="form-note">No questions match this filter.</p>}
+        {!visible.length && <p className="form-note">{hidden.length && !search && !category ? "Every question in the bank is used in another set." : "No questions match this filter."}</p>}
       </div>
     </div>
   );
 }
 
-function ProblemPicker({ bank, loading, error, reload, selected, onChange, written }) {
+function ProblemPicker({ bank, loading, error, reload, selected, onChange, written, taken }) {
   const [search, setSearch] = useState("");
   if (loading) return <Loading />;
   if (!bank) return <LoadEmpty icon={Code2} error={error} reload={reload} title="Couldn't load the coding test library" />;
+  const mine = new Set(selected.map((x) => x.problem_id));
+  const hidden = bank.filter((p) => taken.has(p.id) && !mine.has(p.id)).map((p) => p.id);
   return (
     <>
       <SearchBox value={search} onChange={setSearch} placeholder="Search the coding test library…" />
+      <HiddenNote items={hidden} taken={taken} noun="problem" />
       <div className="problem-picker">
         {bank
-          .filter((p) => p.title.toLowerCase().includes(search.toLowerCase()))
+          .filter((p) => !(taken.has(p.id) && !mine.has(p.id)) && p.title.toLowerCase().includes(search.toLowerCase()))
           .map((p) => {
             const entry = selected.find((x) => x.problem_id === p.id);
             return (
@@ -584,6 +637,7 @@ function ProblemPicker({ bank, loading, error, reload, selected, onChange, writt
                   </span>
                 </label>
                 <Badge>{p.difficulty}</Badge>
+                <AlsoIn names={taken.get(p.id)} />
                 {entry && (
                   <label className="points-input">
                     <input aria-label={`Points for ${p.title}`} type="number" min={1} max={1000} value={entry.points} required
@@ -617,6 +671,7 @@ function ProblemPicker({ bank, loading, error, reload, selected, onChange, writt
                 </span>
               </label>
               <Badge>Archived</Badge>
+              <AlsoIn names={taken.get(entry.problem_id)} />
             </div>
           ))}
       </div>

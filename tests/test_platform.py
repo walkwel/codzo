@@ -145,8 +145,9 @@ def test_resume_requires_original_pin_and_preserves_assignment_and_deadline(plat
 
 
 def test_random_allocation_is_balanced_and_session_isolation_holds(platform):
-    value = assessment(platform, sets=[{"name": name, "problems": [{"problem_id": "two-sum", "points": 100}]}
-                                      for name in ("Set A", "Set B", "Set C")])
+    # Each problem in one set only.
+    value = assessment(platform, sets=[{"name": name, "problems": [{"problem_id": problem, "points": 100}]}
+                                      for name, problem in (("Set A", "two-sum"), ("Set B", "valid-parentheses"), ("Set C", "group-anagrams"))])
     assignments = [join(platform, value, roll=f"ROLL{i:03}")[1]["set"]["name"] for i in range(9)]
     assert {name: assignments.count(name) for name in assignments} == {"Set A": 3, "Set B": 3, "Set C": 3}
     candidate, _, _ = join(platform, value, roll="ROLL010")

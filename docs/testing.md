@@ -446,3 +446,48 @@ deleting finished candidates' snapshots one by one or in bulk. See
 
 Not verified here: physical webcams and operating-system camera or screen-recording
 prompts on lab computers, the real compiler for these flows, and PostgreSQL.
+
+## Both answers evaluated, one set per question — 10 December 2026
+
+Changes covered: each problem's latest code and latest written approach are both
+evaluated and the problem counts the higher; the results download gains a **Written
+approach marks** column; a banner on the coding screen says candidates can submit
+code, a written approach, or both, until they press **Got it**; and in the assessment builder each
+coding problem and per-set aptitude question belongs to one set (the server refuses
+overlaps on save and publish). See [written solutions](written-solutions.md) and
+[rounds and proctoring](rounds-and-proctoring.md).
+
+- **Backend: 556 passed, 21 skipped** (the `sandbox` tests; go-judge was not running).
+  New `tests/test_both_answers.py` (9 tests): code only, written only, both and neither
+  with exact marks and the results columns; either order with one grading per written
+  approach; pending, failed and retried code; review and retry of a written approach
+  after later code; a replaced written grade discarded; the deploy safety net; attempts
+  saved before the change scoring the same; the upgrade of an existing database; and
+  the same number of SQL statements for the reports and downloads with 1 or 7 students.
+  New `tests/test_set_exclusive.py` (6 tests): overlaps refused with the item and the
+  sets named, a shared aptitude list or a switched-off round not checked, saving and
+  publishing a draft saved before the rule, and published assessments left alone.
+- **PostgreSQL (5442): 123 tests** across the new files and the written, export, question
+  time, invitation and reopen copies. One question-times test failed once while the
+  browser suite ran alongside; it passed alone and in three further runs of its file.
+- **Browser: every changed spec passes.** `coding-guide.spec.js` (5): the new wording
+  and toasts, the banner (pulse every 1.6 s, Got it, remembered after a reload, fits
+  1440, 1366 and 390 px), reduced motion and a code-only assessment. New
+  `set-exclusive.spec.js`: hidden items and the note across three sets, items freed by
+  unticking, no *Copy to all sets*, and an old overlapping draft (shown by rewriting the
+  draft in the browser) with its badges, warnings and the server's refusal.
+  `written.spec.js` (on the written-grading server, 8095): code and a written approach for
+  one problem, both kept, one grading, 70 of 70 counted, the two-row card, review, and
+  the results columns 70 / 56 / 70. `platform.spec.js`, `written-pace.spec.js` and
+  `snapshot-compaction.spec.js` pass; the last two need the 8095 server's hooks. In the
+  full run on 8094, `platform.spec.js` timed out under load and passed alone.
+- **Not caused by this change:** the camera-allowance check in
+  `capture-environment.spec.js` and the audit's resume step wait 20–30 seconds for the
+  candidate page to refresh, which now happens every 60 seconds (commit 60032df).
+- **Visual audit: 111 checks across 34 candidate and monitor screens, 0 failures**, plus
+  screenshot review of the banner (1440, 1366, 1024, 820, 390), the builder pickers and
+  the two-row card. Review found and fixed two problems: the banner's star and button on
+  a phone, and the review form's button clipped at 375 px inside the card's new rows.
+
+Not verified here: go-judge for these flows, a real OpenAI grader, and a deploy with
+old and new containers running together (the safety net is covered by a test).

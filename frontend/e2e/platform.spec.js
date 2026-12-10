@@ -104,12 +104,16 @@ test('administrator authoring, real candidate evaluation, recovery and reporting
     await dialog.getByLabel('Round duration (minutes)').fill('30');
     await captureSurface(admin, testInfo, 'assessment-rounds-dialog');
     await dialog.getByRole('button', { name: 'Next: Question sets' }).click();
-    for (const setName of ['Set A', 'Set B', 'Set C']) {
+    // Each problem can be in only one set: this rehearsal keeps one set
+    // (set-exclusive.spec.js covers several).
+    for (const setName of ['Set C', 'Set B']) {
       await dialog.locator('.sets-nav').getByRole('button', { name: new RegExp(`^${setName}`) }).click();
-      for (const [problemTitle, points] of [['Two Sum', '70'], ['Valid Parentheses', '30']]) {
-        await dialog.locator('.pick-problem').filter({ has: admin.getByText(problemTitle, { exact: true }) }).getByRole('checkbox').check();
-        await dialog.getByRole('spinbutton', { name: `Points for ${problemTitle}`, exact: true }).fill(points);
-      }
+      await dialog.getByRole('button', { name: 'Remove this set', exact: true }).click();
+    }
+    await expect(dialog.locator('.sets-nav > button')).toHaveText([/^Set A/, /Add set/]);
+    for (const [problemTitle, points] of [['Two Sum', '70'], ['Valid Parentheses', '30']]) {
+      await dialog.locator('.pick-problem').filter({ has: admin.getByText(problemTitle, { exact: true }) }).getByRole('checkbox').check();
+      await dialog.getByRole('spinbutton', { name: `Points for ${problemTitle}`, exact: true }).fill(points);
     }
     await captureSurface(admin, testInfo, 'assessment-sets-dialog');
     // This rehearsal pastes into the editor from the system clipboard and has no camera,

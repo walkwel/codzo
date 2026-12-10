@@ -1625,7 +1625,12 @@ function Completion({ attempt, logout, refresh }) {
   const flow = attempt.flow;
   const problems = attempt.set.problems;
   const submitted = problems.filter((p) => p.answer_mode || attempt.answer_modes?.[p.id]).length;
-  const writtenCount = problems.filter((p) => (attempt.answer_modes?.[p.id]?.kind || p.answer_mode) === "written").length;
+  // A problem's latest written approach is evaluated even when code came later.
+  const writtenCount = problems.filter((p) => {
+    const mode = attempt.answer_modes?.[p.id];
+    if (mode && typeof mode === "object" && "written" in mode) return Boolean(mode.written);
+    return ((typeof mode === "string" ? mode : mode?.kind) || p.answer_mode) === "written";
+  }).length;
   const send = async (e) => {
     e.preventDefault();
     setBusy(true);

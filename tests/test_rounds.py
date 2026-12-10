@@ -56,8 +56,9 @@ def bank(platform, count=4):
 def rounds_assessment(platform, *, questions, coding=True, aptitude=True, proctoring=None, shared=True, publish=True, **overrides):
     entries = [{"question_id": q["id"], "marks": 1} for q in questions]
     body = {"title": "Campus round with aptitude", "duration_minutes": 120,
-            "sets": [{"name": "Set A", "problems": [{"problem_id": "two-sum", "points": 100}] if coding else [], "aptitude": [] if shared else entries},
-                     {"name": "Set B", "problems": [{"problem_id": "valid-parentheses", "points": 100}] if coding else [], "aptitude": [] if shared else entries}],
+            # Per-set lists (shared=False) split the questions: each question is in one set only.
+            "sets": [{"name": "Set A", "problems": [{"problem_id": "two-sum", "points": 100}] if coding else [], "aptitude": [] if shared else entries[::2]},
+                     {"name": "Set B", "problems": [{"problem_id": "valid-parentheses", "points": 100}] if coding else [], "aptitude": [] if shared else entries[1::2]}],
             "rounds": {"aptitude": {"enabled": aptitude, "duration_minutes": 30, "same_for_all_sets": shared,
                                     "questions": entries if shared else [], "negative_marking": 0.25},
                        "coding": {"enabled": coding, "duration_minutes": 60}},
@@ -175,11 +176,13 @@ def test_round_configuration_and_publication_rules(platform):
     missing = {"title": "Missing question", "sets": [{"name": "Set A", "aptitude": [{"question_id": "0" * 32, "marks": 1}]}],
                "rounds": {"aptitude": {"enabled": True}, "coding": {"enabled": False}}}
     assert platform.admin.post(PREFIX + "/admin/assessments", json=missing).status_code == 404
-    # Per-set lists must carry equal totals.
-    uneven = rounds_assessment(platform, questions=questions, shared=False, coding=False, publish=False)
-    sets = uneven["sets"]
-    sets[1]["aptitude"] = sets[1]["aptitude"][:2]
-    body = {"title": uneven["title"], "duration_minutes": 120, "sets": sets, "rounds": uneven["rounds"], "proctoring": STRICT, "revision": uneven["revision"]}
+    # Per-set lists (each question in one set) must carry equal totals.
+    uneven = rounds_assessment(platform, questions=questions, coding=False, publish=False)
+    others = [question(platform, prompt=f"Spare question {i}") for i in range(2)]
+    sets = [{"name": "Set A", "problems": [], "aptitude": [{"question_id": q["id"], "marks": 1} for q in questions]},
+            {"name": "Set B", "problems": [], "aptitude": [{"question_id": q["id"], "marks": 1} for q in others]}]
+    rounds = {**uneven["rounds"], "aptitude": {**uneven["rounds"]["aptitude"], "same_for_all_sets": False, "questions": []}}
+    body = {"title": uneven["title"], "duration_minutes": 120, "sets": sets, "rounds": rounds, "proctoring": STRICT, "revision": uneven["revision"]}
     assert platform.admin.put(PREFIX + f"/admin/assessments/{uneven['id']}", json=body).status_code == 200
     assert platform.admin.post(PREFIX + f"/admin/assessments/{uneven['id']}/publish").status_code == 422
     archived = rounds_assessment(platform, questions=questions, coding=False, publish=False)
