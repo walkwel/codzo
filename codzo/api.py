@@ -41,6 +41,7 @@ from .platform.security import bootstrap, require_admin, validate_origin
 from .platform.router import router as platform_router
 from .platform.aptitude import router as aptitude_router
 from .platform.invitations import router as invitations_router
+from .platform.assessment_copy import router as assessment_copy_router
 from .platform.mail_settings import router as mail_settings_router
 from .platform.proctoring import router as proctoring_router
 from .platform.problem_studio import router as problem_studio_router
@@ -88,6 +89,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
 # Before the platform router: its POST /admin/assessments/{id}/{action} (publish, close,
 # archive) would otherwise capture POST /admin/assessments/{id}/invitations.
 app.include_router(invitations_router)
+app.include_router(assessment_copy_router)
 app.include_router(mail_settings_router)
 app.include_router(platform_router)
 app.include_router(aptitude_router)

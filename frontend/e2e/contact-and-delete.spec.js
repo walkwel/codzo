@@ -157,7 +157,7 @@ test('the sign-in asks for a phone number and an email, and administrators see t
   }
 });
 
-test('an assessment can be deleted: a draft at once, results only when confirmed, a live one not at all', async ({ browser, baseURL }, testInfo) => {
+test('an assessment can be deleted: a draft at once, results only when confirmed, a live one only once closed', async ({ browser, baseURL }, testInfo) => {
   test.skip(!hasAdmin, 'Set WALKWEL_E2E_ADMIN_USERNAME/PASSWORD for an authorized fresh test deployment.');
   const suffix = unique();
   const admin = await adminContext(browser, baseURL);
@@ -212,25 +212,34 @@ test('an assessment can be deleted: a draft at once, results only when confirmed
     const left = (await api(admin.request, 'GET', '/admin/candidates')).body;
     expect(left.filter((c) => c.assessment_id === finished.id)).toEqual([]);
 
-    // Someone is still taking this one: it is refused, with the reason, and nothing is lost.
+    // A live assessment is never deleted: the server refuses, and the dialog says to close it first.
+    const refused = await api(admin.request, 'DELETE', `/admin/assessments/${live.id}`);
+    expect(refused.status).toBe(409);
+    expect(refused.body.detail).toBe('This assessment is live. Close it first, then delete it.');
     await page.getByRole('button', { name: `Delete ${live.title}`, exact: true }).click();
     dialog = page.getByRole('dialog', { name: 'Delete assessment' });
-    await dialog.getByRole('checkbox').check();
-    await dialog.getByRole('button', { name: 'Delete permanently', exact: true }).click();
-    await expect(dialog.getByRole('alert')).toContainText('taking this assessment right now');
+    await expect(dialog).toContainText("This assessment is live, so it can't be deleted yet.");
+    await expect(dialog.getByRole('button', { name: 'Delete permanently' })).toHaveCount(0);
+    await expect(dialog.getByRole('checkbox')).toHaveCount(0);
+    await captureSurface(page, testInfo, 'assessments-delete-live', [1440, 390]);
+    // Cancel keeps it live.
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(card(live.title)).toHaveCount(1);
-    expect((await api(admin.request, 'GET', `/admin/assessments/${live.id}`)).status).toBe(200);
-    // Closing it ends their attempt, and then it can go.
-    expect((await api(admin.request, 'POST', `/admin/assessments/${live.id}/close`)).status).toBe(200);
-    await page.reload();
-    await page.locator('.sidebar').getByRole('button', { name: 'Assessments', exact: true }).click();
-    await page.getByPlaceholder('Find an assessment…').fill(suffix);
+    expect((await api(admin.request, 'GET', `/admin/assessments/${live.id}`)).body.status).toBe('published');
+    // Close it from the dialog (closing ends their attempt), then confirm the deletion itself.
     await page.getByRole('button', { name: `Delete ${live.title}`, exact: true }).click();
+    await page.getByRole('dialog', { name: 'Delete assessment' }).getByRole('button', { name: 'Close assessment', exact: true }).click();
+    dialog = page.getByRole('dialog', { name: 'Close assessment' });
+    await expect(dialog).toContainText('Next, you can confirm deleting it.');
+    await dialog.getByRole('button', { name: 'Close assessment', exact: true }).click();
     dialog = page.getByRole('dialog', { name: 'Delete assessment' });
+    await expect(dialog).toContainText('1 candidate');
+    expect((await api(admin.request, 'GET', `/admin/assessments/${live.id}`)).body.status).toBe('closed');
+    const remove = dialog.getByRole('button', { name: 'Delete permanently', exact: true });
+    await expect(remove).toBeDisabled();
     await dialog.getByRole('checkbox').check();
-    await dialog.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+    await remove.click();
     await expect(card(live.title)).toHaveCount(0);
+    expect((await api(admin.request, 'GET', `/admin/assessments/${live.id}`)).status).toBe(404);
   } finally {
     await lab.close();
     await admin.close();

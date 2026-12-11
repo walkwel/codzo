@@ -68,6 +68,16 @@ class Assessment(Base):
     invitation_message: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
+class AssessmentCopyRequest(Base):
+    """A retry returns its original destination, even after the source is removed."""
+    __tablename__ = "platform_assessment_copy_requests"
+    source_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    destination_id: Mapped[str] = mapped_column(String(32))
+
+
 class Candidate(Base):
     __tablename__ = "platform_candidates"
     __table_args__ = (UniqueConstraint("assessment_id", "roll_number"),)

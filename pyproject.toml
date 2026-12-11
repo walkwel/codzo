@@ -32,7 +32,7 @@ codzo-worker = "codzo.platform.worker:main"
 include = ["codzo*"]
 
 [tool.setuptools.package-data]
-codzo = ["codegen/runtime/*", "static/*", "static/app/*", "static/app/assets/*", "static/app/assets/fonts/*"]
+codzo = ["platform/assessment_defaults.json", "codegen/runtime/*", "static/*", "static/app/*", "static/app/assets/*", "static/app/assets/fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

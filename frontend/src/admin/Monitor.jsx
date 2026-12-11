@@ -593,7 +593,14 @@ function CandidateMonitor({ candidateId, onClose, onChanged }) {
     [failure, setFailure] = useState(""),
     [zoom, setZoom] = useState(null),
     [cameraReason, setCameraReason] = useState(""),
+    [endReason, setEndReason] = useState(""),
+    [confirmEnd, setConfirmEnd] = useState(false),
     [confirmPurge, setConfirmPurge] = useState(false);
+  const endConfirmRef = useRef(null);
+  // The question appears below the button; on a short lab screen it would open out of sight.
+  useEffect(() => {
+    if (confirmEnd) endConfirmRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }, [confirmEnd]);
   const purge = async () => {
     setBusy("purge");
     setFailure("");
@@ -920,16 +927,42 @@ function CandidateMonitor({ candidateId, onClose, onChanged }) {
               className="danger-zone"
               onSubmit={(e) => {
                 e.preventDefault();
-                act("end", `/admin/candidates/${candidateId}/terminate`, { reason: reason.trim() }, "The attempt was ended and submitted.");
+                if (!confirmEnd) return setConfirmEnd(true);
+                act("end", `/admin/candidates/${candidateId}/terminate`, { reason: endReason.trim() }, "The attempt was ended and submitted.").then((ok) => {
+                  if (ok) {
+                    setEndReason("");
+                    setConfirmEnd(false);
+                  }
+                });
               }}
             >
               <h3>
                 <Ban size={17} /> End this attempt now
               </h3>
-              <p className="form-note">Submits everything saved so far. Uses the reason above; the candidate can request to continue later.</p>
-              <Button type="submit" variant="secondary" icon={Ban} busy={busy === "end"} disabled={reason.trim().length < 5}>
-                End attempt
-              </Button>
+              <p className="form-note">For clear misconduct. Submits everything saved so far and ends the test for the candidate. They can request to continue later; you decide.</p>
+              <Field label="Why end it (audited)">
+                <textarea rows={2} minLength={5} maxLength={500} required value={endReason}
+                          onChange={(e) => {
+                            setEndReason(e.target.value);
+                            setConfirmEnd(false);
+                          }}
+                          placeholder="Using a mobile phone after two warnings" />
+              </Field>
+              {confirmEnd ? (
+                <div className="end-confirm" role="alert" ref={endConfirmRef}>
+                  <span>End {c.name}'s attempt now? Their test ends and everything saved so far is submitted.</span>
+                  <Button type="button" variant="secondary" onClick={() => setConfirmEnd(false)} disabled={busy === "end"}>
+                    Keep going
+                  </Button>
+                  <Button type="submit" className="btn-danger" icon={Ban} busy={busy === "end"}>
+                    Yes, end attempt
+                  </Button>
+                </div>
+              ) : (
+                <Button type="submit" variant="secondary" icon={Ban} disabled={endReason.trim().length < 5}>
+                  End attempt
+                </Button>
+              )}
             </form>
           )}
           {data.policy.camera === "required" && !cam.exempt && (

@@ -1165,8 +1165,9 @@ def assessment_transition(request: Request, assessment_id: str, action: Literal[
 @router.delete("/admin/assessments/{assessment_id}")
 def assessment_delete(request: Request, assessment_id: str, background: BackgroundTasks, actor=Depends(require_admin)):
     """Permanently delete an assessment and everything recorded under it: its candidates, their
-    answers, submissions, scores, events and stored photos. Refused while a candidate is still
-    working on it. Closing a live assessment ends those attempts, after which it can be deleted."""
+    answers, submissions, scores, events and stored photos. Refused while it is live (published,
+    including one that opens later), even when nobody is taking it: its access code and invitation
+    links are out. Close it first; closing also ends any attempt in progress."""
     from .proctoring import _remove_media, _unlink_media, media_root
 
     def forget_photos(paths: list[str], folder: str):
@@ -1183,6 +1184,8 @@ def assessment_delete(request: Request, assessment_id: str, background: Backgrou
         a = db.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
         if not a:
             raise HTTPException(404, "Assessment was not found")
+        if a.status == "published":
+            raise HTTPException(409, "This assessment is live. Close it first, then delete it.")
         people = db.scalars(select(Candidate).where(Candidate.assessment_id == a.id)).all()
         working = sum(1 for c in people if candidate_status(c, a) in {"ready", "in_progress"})
         if working:

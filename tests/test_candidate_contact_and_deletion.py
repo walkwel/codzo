@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
+import time
 from pathlib import Path
 
 import pytest
@@ -232,7 +233,7 @@ def test_deleting_is_refused_while_candidates_are_taking_the_assessment(platform
     _, attempt, _ = join(platform, value)
     refused = platform.admin.delete(PREFIX + f"/admin/assessments/{value['id']}")
     assert refused.status_code == 409
-    assert "1 candidate is taking this assessment right now" in refused.json()["detail"]
+    assert refused.json()["detail"] == "This assessment is live. Close it first, then delete it."
     assert counts(platform, value["id"], [attempt["id"]])["assessment"] == 1
     # Closing ends the attempts; after that the assessment can go.
     assert platform.admin.post(PREFIX + f"/admin/assessments/{value['id']}/close").status_code == 200
@@ -240,10 +241,27 @@ def test_deleting_is_refused_while_candidates_are_taking_the_assessment(platform
     assert set(counts(platform, value["id"], [attempt["id"]]).values()) == {0}
 
 
-def test_an_assessment_whose_candidates_have_finished_can_be_deleted_while_still_published(platform):
-    value = assessment(platform)
-    client, attempt, _ = join(platform, value)
-    finished = client.post(PREFIX + "/candidate/finalize")
-    assert finished.status_code == 200 and finished.json()["status"] == "completed"
-    assert platform.admin.delete(PREFIX + f"/admin/assessments/{value['id']}").status_code == 200
-    assert set(counts(platform, value["id"], [attempt["id"]]).values()) == {0}
+@pytest.mark.parametrize("case", ["everyone finished", "nobody joined", "opens later", "reopened"])
+def test_a_live_assessment_is_never_deleted_until_it_is_closed(platform, case):
+    # Live means published, whoever is (or isn't) taking it: its access code and invitation links are out.
+    value = assessment(platform, **({"starts_at": time.time() + 3600} if case == "opens later" else {}))
+    path = PREFIX + f"/admin/assessments/{value['id']}"
+    candidates = []
+    if case == "everyone finished":
+        client, attempt, _ = join(platform, value)
+        finished = client.post(PREFIX + "/candidate/finalize")
+        assert finished.status_code == 200 and finished.json()["status"] == "completed"
+        candidates.append(attempt["id"])
+    if case == "reopened":
+        assert platform.admin.post(path + "/close").status_code == 200
+        assert platform.admin.post(path + "/reopen", json={}).status_code == 200
+    refused = platform.admin.delete(path)
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == "This assessment is live. Close it first, then delete it."
+    assert platform.admin.get(path).json()["status"] == "published"
+    assert counts(platform, value["id"], candidates)["assessment"] == 1
+    with platform.db.sessions() as db:
+        assert db.scalar(select(Audit).where(Audit.action == "assessment.delete")) is None
+    assert platform.admin.post(path + "/close").status_code == 200
+    assert platform.admin.delete(path).status_code == 200
+    assert set(counts(platform, value["id"], candidates).values()) == {0}

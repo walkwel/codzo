@@ -12,7 +12,8 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-ARTIFACTS = ROOT / "data" / "written-qa"
+ARTIFACTS = Path(os.environ.get("WALKWEL_QA_DIRECTORY", ROOT / "data" / "written-qa"))
+PORT = int(os.environ.get("WALKWEL_QA_PORT", "8092"))
 ARTIFACTS.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(ROOT))
 os.environ["CODZO_DATABASE_URL"] = "sqlite:///" + str(ARTIFACTS / "browser-platform.db").replace("\\", "/")
@@ -20,7 +21,7 @@ os.environ["CODZO_ADMIN_USERNAME"] = "written-qa-admin"
 os.environ["CODZO_ADMIN_PASSWORD"] = "written-browser-test-only-2026"
 os.environ["CODZO_OPENAI_API_KEY"] = "isolated-http-transport-test-key-not-real"
 os.environ["CODZO_WRITTEN_MODEL"] = "qa-http-transport-fixture"
-os.environ["CODZO_PUBLIC_ORIGIN"] = "http://127.0.0.1:8092"
+os.environ["CODZO_PUBLIC_ORIGIN"] = f"http://127.0.0.1:{PORT}"
 os.environ["CODZO_WORKER_ENABLED"] = "false"
 os.environ["CODZO_COOKIE_SECURE"] = "false"
 # Proctoring snapshots from the rounds spec stay inside the disposable artifacts.
@@ -121,4 +122,4 @@ def sent_mail(to: str = ""):
 if __name__ == "__main__":
     import uvicorn
     # Match production keep-alive; the 5 s default races clients that reuse idle connections.
-    uvicorn.run(app, host="127.0.0.1", port=8092, log_level="warning", timeout_keep_alive=60)
+    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning", timeout_keep_alive=60)

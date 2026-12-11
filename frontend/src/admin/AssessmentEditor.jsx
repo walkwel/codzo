@@ -25,24 +25,9 @@ import { api, localInput } from "../api";
 import { Alert, Badge, Button, Field, Loading, Modal } from "../ui";
 import { LoadEmpty, SearchBox, minutes, useData } from "./common";
 
+import defaults from "../../../codzo/platform/assessment_defaults.json";
+
 const STEPS = ["Details", "Rounds", "Question sets", "Secure window", "Ready page"];
-const RECOMMENDED = {
-  lockdown: true,
-  grace_seconds: 15,
-  max_violations: 3,
-  // Optional by default: candidates may use a camera, nobody needs one to start.
-  // "Required" is the administrator's explicit choice.
-  camera: "optional",
-  screen: "off",
-  snapshot_interval_seconds: 60,
-  block_clipboard: true,
-  single_monitor: true,
-  chromium_only: false,
-  reconnect_grace_seconds: 180,
-  single_session: true,
-  watermark: true,
-  seb_config_key: "",
-};
 // How the assessment uses a camera: [value, title, tag, description]. A published
 // assessment's rule can still be relaxed from the live monitor's Camera access.
 const CAMERA_CHOICES = [
@@ -76,45 +61,19 @@ const POLICY_OFF = {
   watermark: false,
   seb_config_key: "",
 };
-const READY_DEFAULT = {
-  headline: "Before you begin",
-  intro: "Read these instructions carefully. Your timer starts only when you press **Start assessment**.",
-  dos: [
-    "Use a laptop or desktop with a stable internet connection and a charged battery.",
-    "Keep this window in full screen until you finish the whole assessment.",
-    "If your camera is on, keep your face clearly visible in a well-lit room.",
-    "Answer every question yourself. Your work is saved automatically.",
-  ],
-  donts: [
-    "Do not switch tabs, open other applications or exit full screen.",
-    "Do not use another device, a calculator app, notes, AI tools or help from anyone.",
-    "Do not copy, paste, take screenshots or record the questions.",
-    "Do not refresh or close the browser. Leaving the secure window will auto-submit your test.",
-  ],
-  declaration:
-    "I will complete this assessment on my own, follow these rules, and accept that leaving the secure window may submit my test automatically.",
-};
 const plain = (text) => (text || "").replace(/[*_`#>|]/g, "").replace(/\s+/g, " ").trim();
 const render = (text) => ({ __html: DOMPurify.sanitize(marked.parse(text || "")) });
 
 function initialForm(initial) {
   if (!initial)
     return {
+      ...defaults,
       title: "",
       description: "",
-      duration_minutes: 95,
-      instructions: "Work independently. Answer the aptitude round first, then solve the coding problems. Only your latest submission for each problem counts.",
       starts_at: "",
       ends_at: "",
       join_code: "",
       allow_written: false,
-      rounds: {
-        aptitude: { enabled: true, title: "Aptitude & Technical questionnaire ", duration_minutes: 30, shuffle_questions: true, shuffle_options: true, negative_marking: 0, same_for_all_sets: true, questions: [] },
-        coding: { enabled: true, title: "Coding", duration_minutes: 60 },
-      },
-      sets: ["Set A", "Set B", "Set C"].map((name) => ({ name, problems: [], aptitude: [] })),
-      proctoring: { ...RECOMMENDED },
-      ready_page: { ...READY_DEFAULT },
     };
   const rounds = initial.rounds && Object.keys(initial.rounds).length ? initial.rounds : null;
   return {
@@ -133,9 +92,11 @@ function initialForm(initial) {
       aptitude: { enabled: false, title: "Aptitude & Technical questionnaire ", duration_minutes: 30, shuffle_questions: true, shuffle_options: true, negative_marking: 0, same_for_all_sets: true, questions: [], ...(rounds?.aptitude || {}) },
       coding: { enabled: true, title: "Coding", duration_minutes: Math.min(initial.duration_minutes, 60), ...(rounds?.coding || {}), ...(rounds ? {} : { duration_minutes: initial.duration_minutes }) },
     },
-    sets: initial.sets.map((s) => ({ ...s, problems: s.problems || [], aptitude: s.aptitude || [] })),
-    proctoring: { ...(rounds ? RECOMMENDED : POLICY_OFF), ...(initial.proctoring || {}) },
-    ready_page: { ...READY_DEFAULT, ...Object.fromEntries(Object.entries(initial.ready_page || {}).filter(([, v]) => (Array.isArray(v) ? v.length : v))) },
+    sets: (initial.sets?.length ? initial.sets : [{ name: "Set A" }]).map((s) => ({ ...s, problems: s.problems || [], aptitude: s.aptitude || [] })),
+    proctoring: { ...POLICY_OFF, ...(initial.proctoring || {}) },
+    // Candidates see the default text for any blank field (the server fills it in), so the
+    // editor and its preview show those defaults too.
+    ready_page: { ...defaults.ready_page, ...Object.fromEntries(Object.entries(initial.ready_page || {}).filter(([, v]) => (Array.isArray(v) ? v.length : v))) },
   };
 }
 
@@ -213,7 +174,10 @@ export default function AssessmentEditor({ initial, onClose, onSaved }) {
   const shield = form.proctoring;
   const guarded = shield.lockdown || (shield.camera && shield.camera !== "off") || shield.screen === "required" || shield.block_clipboard || shield.single_monitor ||
     shield.chromium_only || shield.single_session || shield.watermark || Boolean((shield.seb_config_key || "").trim());
-  const multiRound = !form.classic || aptitude.enabled || !coding.enabled || guarded;
+  // A camera rule can have been set in the monitor on a classic assessment.
+  // Opening and saving its copy should preserve the start-at-join flow.
+  const policyChanged = form.classic && Object.keys(shield).some(key => shield[key] !== (initial?.proctoring?.[key] ?? POLICY_OFF[key]));
+  const multiRound = !form.classic || aptitude.enabled || !coding.enabled || (guarded && policyChanged);
   const save = async () => {
     if (!form.title.trim()) {
       setStep(0);
@@ -246,7 +210,7 @@ export default function AssessmentEditor({ initial, onClose, onSaved }) {
             : [],
           aptitude: aptitude.enabled && !aptitude.same_for_all_sets ? s.aptitude.map((q) => ({ question_id: q.question_id, marks: Number(q.marks) })) : [],
         })),
-        proctoring: multiRound ? {
+        proctoring: multiRound || Object.keys(initial?.proctoring || {}).length ? {
           ...form.proctoring,
           grace_seconds: Number(form.proctoring.grace_seconds),
           max_violations: Number(form.proctoring.max_violations),
@@ -258,7 +222,7 @@ export default function AssessmentEditor({ initial, onClose, onSaved }) {
           ...form.ready_page,
           dos: form.ready_page.dos.map((d) => d.trim()).filter(Boolean),
           donts: form.ready_page.donts.map((d) => d.trim()).filter(Boolean),
-        } : null,
+        } : Object.keys(initial?.ready_page || {}).length ? initial.ready_page : null,
         ...(initial ? { revision: initial.revision } : {}),
       };
       await api(`/admin/assessments${initial ? "/" + initial.id : ""}`, { method: initial ? "PUT" : "POST", body });

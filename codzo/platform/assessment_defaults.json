@@ -1,0 +1,35 @@
+{
+  "duration_minutes": 95,
+  "instructions": "Work independently. Answer the aptitude round first, then solve the coding problems. Only your latest submission for each problem counts.",
+  "rounds": {
+    "aptitude": {"enabled": true, "title": "Aptitude & Technical questionnaire ", "duration_minutes": 30, "shuffle_questions": true, "shuffle_options": true, "negative_marking": 0, "same_for_all_sets": true, "questions": []},
+    "coding": {"enabled": true, "title": "Coding", "duration_minutes": 60}
+  },
+  "sets": [
+    {"name": "Set A", "problems": [], "aptitude": []},
+    {"name": "Set B", "problems": [], "aptitude": []},
+    {"name": "Set C", "problems": [], "aptitude": []}
+  ],
+  "proctoring": {
+    "lockdown": true, "grace_seconds": 15, "max_violations": 3, "camera": "optional",
+    "screen": "off", "snapshot_interval_seconds": 60, "block_clipboard": true, "single_monitor": true,
+    "chromium_only": false, "reconnect_grace_seconds": 180, "single_session": true, "watermark": true, "seb_config_key": ""
+  },
+  "ready_page": {
+    "headline": "Before you begin",
+    "intro": "Read these instructions carefully. Your timer starts only when you press **Start assessment**.",
+    "dos": [
+      "Use a laptop or desktop with a stable internet connection and a charged battery.",
+      "Keep this window in full screen until you finish the whole assessment.",
+      "If your camera is on, keep your face clearly visible in a well-lit room.",
+      "Answer every question yourself. Your work is saved automatically."
+    ],
+    "donts": [
+      "Do not switch tabs, open other applications or exit full screen.",
+      "Do not use another device, a calculator app, notes, AI tools or help from anyone.",
+      "Do not copy, paste, take screenshots or record the questions.",
+      "Do not refresh or close the browser. Leaving the secure window will auto-submit your test."
+    ],
+    "declaration": "I will complete this assessment on my own, follow these rules, and accept that leaving the secure window may submit my test automatically."
+  }
+}

@@ -3,6 +3,7 @@ WORKDIR /build/frontend
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
+COPY codzo/platform/assessment_defaults.json /build/codzo/platform/assessment_defaults.json
 RUN npm run build
 
 FROM nginx:alpine

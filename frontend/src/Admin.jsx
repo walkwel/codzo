@@ -23,6 +23,7 @@ import {
   Download,
   FileCode2,
   FileJson,
+  FilePlus2,
   FileText,
   Flag,
   FolderOpen,
@@ -54,6 +55,7 @@ import {
 import { api, date, time, langNames, downloadJSON, localInput } from "./api";
 import { LoadEmpty, STATUS_LABELS, SearchBox, markdownHtml, plural, statusLabel, useData } from "./admin/common";
 import AssessmentEditor from "./admin/AssessmentEditor";
+import DuplicateAssessment from "./admin/DuplicateAssessment";
 import { InvitationsPanel, PublishAccess } from "./admin/Invitations";
 import AptitudeBank from "./admin/AptitudeBank";
 import EmailSettings from "./admin/EmailSettings";
@@ -487,6 +489,7 @@ const opensLater = (a) => a.status === "published" && Boolean(a.starts_at) && a.
 
 function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
   const { data, error, loading, reload } = useData("/admin/assessments");
+  const [duplicateSource, setDuplicateSource] = useState(null);
   const [search, setSearch] = useState(""),
     [filter, setFilter] = useState("all"),
     [confirm, setConfirm] = useState(null),
@@ -538,6 +541,8 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
     setConfirm({ a, action: "delete" });
   };
   const deleting = confirm?.action === "delete";
+  // A live assessment (published, including one that opens later) is closed before it can be deleted.
+  const liveDelete = deleting && confirm.a.status === "published";
   const action = async () => {
     setBusy(true);
     try {
@@ -561,6 +566,13 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
       );
       // An invite-only assessment goes straight to its invitations, to send the emails.
       if (publishing && access === "invite_only") setPanel(confirm.a.id);
+      // Closed on the way to deleting it: ask for the deletion itself next.
+      if (confirm.action === "close" && confirm.thenDelete) {
+        setUnderstood(false);
+        setConfirm({ a: result, action: "delete" });
+        await reload();
+        return;
+      }
       if (reopening) {
         const opens = result.starts_at && result.starts_at * 1000 > Date.now();
         setNotice(
@@ -748,6 +760,9 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
                       </Button>
                     </>
                   ) : null}
+                  <Button variant="ghost" icon={FilePlus2} onClick={() => setDuplicateSource(a)} aria-label={`Duplicate assessment ${a.title}`}>
+                    Duplicate
+                  </Button>
                   <button
                     className="icon-btn invitations-button"
                     aria-label={`Invitations for ${a.title}`}
@@ -806,15 +821,17 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
           wide={publishing && access === "invite_only"}
         >
           <p className="modal-copy">
-            {deleting
-              ? (confirm.a.candidate_count
-                  ? `This permanently deletes the assessment and everything recorded under it: ${plural(confirm.a.candidate_count, "candidate")}, their answers, submissions, scores, session events and stored photos. It cannot be undone. Download the CSV report first if you want to keep the results.`
-                  : "This permanently deletes the assessment and its settings. It cannot be undone.") +
-                (confirm.a.status === "published" ? " Its access code stops working immediately." : "")
+            {liveDelete
+              ? `This assessment is live, so it can't be deleted yet. Close it first: candidates can no longer join or make changes${confirm.a.candidate_count ? ", and anyone still taking it is stopped" : ""}. Then you can delete it.`
+              : deleting
+              ? confirm.a.candidate_count
+                ? `This permanently deletes the assessment and everything recorded under it: ${plural(confirm.a.candidate_count, "candidate")}, their answers, submissions, scores, session events and stored photos. It cannot be undone. Download the CSV report first if you want to keep the results.`
+                : "This permanently deletes the assessment and its settings. It cannot be undone."
               : confirm.action === "publish"
                 ? `Publishing freezes the problems, scoring, and sets. ${access === "invite_only" ? "Only students on the invitation list can join, using the access code or their invitation link." : "Candidates can join using the access code."}`
                 : confirm.action === "close"
-                  ? "This will stop candidates from making further changes. Submissions already in the queue will still be evaluated."
+                  ? "This will stop candidates from making further changes. Submissions already in the queue will still be evaluated." +
+                  (confirm.thenDelete ? " Next, you can confirm deleting it." : "")
                   : reopening
                     ? "Candidates can join and start again with the same access code. Anyone who was in the middle of the test when it was closed continues with the time they had left at that moment, after pressing Start again. Finished attempts stay finished; you can still reopen a single candidate from their report."
                     : "This moves the closed assessment out of your active workspace. Reports and submitted code are retained."}
@@ -887,7 +904,7 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
             </div>
           )}
           <h3 className="confirm-name">{confirm.a.title}</h3>
-          {deleting && confirm.a.candidate_count > 0 && (
+          {deleting && !liveDelete && confirm.a.candidate_count > 0 && (
             <label className="toggle-row">
               <input
                 type="checkbox"
@@ -907,7 +924,16 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
             <Button variant="secondary" onClick={() => setConfirm(null)}>
               Cancel
             </Button>
-            {deleting ? (
+            {liveDelete ? (
+              <Button
+                onClick={() => {
+                  setActionError("");
+                  setConfirm({ a: confirm.a, action: "close", thenDelete: true });
+                }}
+              >
+                Close assessment
+              </Button>
+            ) : deleting ? (
               <Button
                 className="btn-danger"
                 icon={Trash2}
@@ -930,6 +956,16 @@ function Assessments({ onCreate, onEdit, onMonitor, onEmailSettings }) {
             )}
           </div>
         </Modal>
+      )}
+      {duplicateSource && (
+        <DuplicateAssessment source={duplicateSource} onClose={() => setDuplicateSource(null)} onCreated={(draft) => {
+          setDuplicateSource(null);
+          setFilter("all");
+          setSearch("");
+          setNotice(`Created “${draft.title}” with access code ${draft.join_code}.`);
+          reload();
+          if (draft.status === "draft") onEdit(draft);
+        }} />
       )}
       {panel && (
         <InvitationsPanel

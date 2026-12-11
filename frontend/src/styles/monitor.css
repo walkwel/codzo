@@ -1480,6 +1480,18 @@ tr.row-alarm td {
 .danger-zone h3 {
   color: var(--rose-700) !important;
 }
+.end-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  color: var(--rose-700);
+  font-size: 13px;
+  font-weight: 600;
+}
+.end-confirm > span {
+  flex: 1 1 100%;
+}
 .resume-history > div {
   display: flex;
   flex-wrap: wrap;
