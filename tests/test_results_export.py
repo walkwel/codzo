@@ -5,6 +5,8 @@ import asyncio
 import csv
 import io
 
+import pytest
+
 from codzo.platform.router import DETAILED_FIELDS
 from codzo.platform.worker import EvaluationWorkers
 from test_platform import PREFIX, join, platform, submit  # noqa: F401  (fixture)
@@ -26,12 +28,12 @@ def results(platform, assessment_id, query=""):
     return rows[0], {row[1]: dict(zip(COLUMNS, row)) for row in rows[1:]}
 
 
-def technical_assessment(platform):
+def technical_assessment(platform, sql_category):
     """Two aptitude questions, two technical ones (built-in and custom category), marks 1 each, -0.25 per wrong answer."""
     questions = bank(platform, 2)  # Quantitative aptitude, Logical reasoning
     questions.append(question(platform, category="Technical aptitude", prompt="Which structure is first in, first out?",
                               options=["Stack", "Queue", "Tree", "Graph"], correct_index=1))
-    questions.append(question(platform, category="Technical - DBMS", prompt="Which SQL statement removes rows?",
+    questions.append(question(platform, category=sql_category, prompt="Which SQL statement removes rows?",
                               options=["DROP", "DELETE", "REMOVE", "ERASE"], correct_index=1))
     return rounds_assessment(platform, questions=questions)
 
@@ -41,8 +43,9 @@ def choose(client, sheet, prompt, text):
     assert answer(client, item, [o["text"] for o in item["options"]].index(text)).status_code == 200
 
 
-def test_marks_split_into_aptitude_technical_and_coding(platform):
-    value = technical_assessment(platform)
+@pytest.mark.parametrize("sql_category", ["Technical - DBMS", " dBmS "])
+def test_marks_split_into_aptitude_technical_and_coding(platform, sql_category):
+    value = technical_assessment(platform, sql_category)
     client, attempt, _ = join(platform, value, roll="21CS001", name="Asha Verma", email="asha@example.edu")
     start(client)
     sheet = paper(client)["questions"]

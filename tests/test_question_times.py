@@ -12,6 +12,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 from sqlalchemy import create_engine, select, text
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -202,16 +203,17 @@ def test_totals_beyond_the_round_time_are_marked_unreliable(platform):
     assert timing["mismatch"] and timing["seconds"] > timing["round_seconds"]
 
 
-def test_technical_questions_get_their_own_average(platform):
+@pytest.mark.parametrize("category", ["Technical aptitude", "Data structures & algorithms"])
+def test_technical_questions_get_their_own_average(platform, category):
     questions = bank(platform, 2)
-    questions.append(question(platform, category="Technical aptitude", prompt="Which structure is first in, first out?",
+    questions.append(question(platform, category=category, prompt="Which structure is first in, first out?",
                               options=["Stack", "Queue", "Tree", "Graph"], correct_index=1))
     value = relaxed(platform, questions=questions)
     client, attempt, _ = join(platform, value, roll="24EC001")
     start(client)
     shift(platform, attempt["id"], 10 * 60)
     for q in paper(client)["questions"]:
-        save(client, q, seconds=90 if q["section"] == "Technical aptitude" else 30, away=0, visits=1)
+        save(client, q, seconds=90 if q["section"] == category else 30, away=0, visits=1)
     _, rows = results(platform, value["id"])
     assert (rows["24EC001"]["Avg seconds per aptitude question"], rows["24EC001"]["Avg seconds per technical question"]) == ("30", "90")
 

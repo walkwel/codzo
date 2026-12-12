@@ -605,10 +605,43 @@ def score_paper(assessment: Assessment, paper: dict | None, answers: dict[str, A
     return result
 
 
+TECHNICAL_REPORT_CATEGORIES = frozenset({
+    "android development",
+    "computational thinking",
+    "computer networks",
+    "cross-platform development",
+    "data structures & algorithms",
+    "database & mysql",
+    "databases",
+    "dbms",
+    "general programming",
+    "git",
+    "ios development",
+    "javascript",
+    "mobile app fundamentals",
+    "networking",
+    "node.js",
+    "object-oriented programming",
+    "oop",
+    "operating systems",
+    "php",
+    "programming & code output",
+    "programming fundamentals",
+    "react",
+    "security",
+    "sql & databases",
+    "system design",
+    "version control",
+    "web & networking",
+    "web development",
+    "web, apis & git",
+})
+
+
 def is_technical(category: str) -> bool:
-    """Counted as technical aptitude in the results download: the built-in "Technical aptitude"
-    category and any custom category named with "technical" (e.g. "Technical - DBMS")."""
-    return "technical" in (category or "").casefold()
+    """Group published question categories consistently for report marks and timing."""
+    name = (category or "").strip().casefold()
+    return name in TECHNICAL_REPORT_CATEGORIES or "technical" in name
 
 
 def split_technical(assessment: Assessment, set_name: str, result: dict | None, snapshots: dict[str, dict]) -> dict | None:
