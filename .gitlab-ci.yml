@@ -42,7 +42,23 @@ build:
         cd "$WORK_DIR"
         set +x
         git remote set-url origin "https://oauth2:${GITHUB_PAT}@github.com/${GITHUB_REPOSITORY}.git"
-        git fetch origin
+        # The mirror sync above only queues the push to GitHub, so wait until GitHub has this commit
+        # (or a newer one). Without this the server can pull the previous commit, pass its tests and
+        # deploy the old code under a green pipeline. Fail with a clear message rather than deploy stale code.
+        github_has_commit=false
+        for attempt in \$(seq 1 30); do
+          git fetch origin
+          if git merge-base --is-ancestor "$CI_COMMIT_SHA" origin/main 2>/dev/null; then
+            github_has_commit=true
+            break
+          fi
+          echo "GitHub does not have $CI_COMMIT_SHA yet (check \$attempt of 30); waiting for the mirror sync..."
+          sleep 10
+        done
+        if [ "\$github_has_commit" != true ]; then
+          echo "ERROR: GitHub still does not have $CI_COMMIT_SHA after 5 minutes. Check the GitLab mirror to GitHub (Settings > Repository > Mirroring repositories), then re-run this pipeline."
+          exit 1
+        fi
         git checkout main
         git pull origin main
         git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
