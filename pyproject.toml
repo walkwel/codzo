@@ -19,10 +19,13 @@ dependencies = [
     "Pillow>=10.0,<13",
     # Encrypts the email password and client secret saved on the Email settings page.
     "cryptography>=42,<60",
+    # The invigilation PDF on Reports & insights: layout, and code colours plus the same-code check.
+    "reportlab>=4.2,<5",
+    "Pygments>=2.17,<3",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pypdf>=4"]
 
 [project.scripts]
 codzo = "codzo.cli:main"
@@ -32,7 +35,7 @@ codzo-worker = "codzo.platform.worker:main"
 include = ["codzo*"]
 
 [tool.setuptools.package-data]
-codzo = ["platform/assessment_defaults.json", "codegen/runtime/*", "static/*", "static/app/*", "static/app/assets/*", "static/app/assets/fonts/*"]
+codzo = ["platform/assessment_defaults.json", "platform/fonts/*", "codegen/runtime/*", "static/*", "static/app/*", "static/app/assets/*", "static/app/assets/fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

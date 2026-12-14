@@ -1885,6 +1885,38 @@ def csv_report(request: Request, assessment_id: str | None = None, sort: Literal
     return StreamingResponse(iter(["\ufeff" + buffer.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename={name}"})
 
 
+@router.get("/admin/reports.pdf")
+def pdf_report(request: Request, assessment_id: str | None = None, sort: Literal["recent", "score_desc", "score_asc"] = "recent",
+               response_type: Literal["all", "code", "written", "mixed", "none"] = "all",
+               grading_state: Literal["all", "pending", "complete", "needs_attention"] = "all", min_score: float | None = None,
+               max_score: float | None = None, search: str = "", status: str = "", actor=Depends(require_admin)):
+    """The invigilation PDF of one assessment: every candidate's code and written approach with
+    contact details and marks, filtered and sorted as on Reports & insights (invigilation_pdf.py)."""
+    from .invigilation_pdf import PdfBusy, build_pdf, collect, describe_filters, file_name, one_at_a_time
+    if not assessment_id:
+        raise HTTPException(422, "Choose an assessment first")
+    try:
+        with one_at_a_time():
+            with request.app.state.platform.sessions() as db:
+                a = db.get(Assessment, assessment_id)
+                if a is None:
+                    raise HTTPException(404, "Assessment was not found")
+                rows = db.scalars(select(Candidate).where(Candidate.assessment_id == a.id).order_by(Candidate.started_at)).all()
+                everyone = batch_reports(db, rows, {a.id: a})
+                shown = filter_reports(everyone, sort, response_type, grading_state, min_score, max_score, search, status)
+                data = collect(db, a, shown, everyone, {c.id: c for c in rows})
+            # Laid out after the session closes: no database connection is held while the PDF is built.
+            data["filters"] = describe_filters(sort=sort, response_type=response_type, grading_state=grading_state,
+                                               min_score=min_score, max_score=max_score, search=search, status=status)
+            timestamp = now()
+            pdf = build_pdf(data, timestamp)
+    except PdfBusy:
+        raise HTTPException(429, "A PDF is already being prepared. Try again in a minute.") from None
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{file_name(data["title"], timestamp)}"',
+                             "Cache-Control": "no-store"})
+
+
 @router.post("/admin/candidates/{candidate_id}/reset-pin")
 def reset_candidate_pin(request: Request, candidate_id: str, body: ResetPinBody, actor=Depends(require_admin)):
     encoded = hash_password(body.pin)

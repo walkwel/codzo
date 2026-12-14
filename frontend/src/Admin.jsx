@@ -22,6 +22,7 @@ import {
   Copy,
   Download,
   FileCode2,
+  FileDown,
   FileJson,
   FilePlus2,
   FileText,
@@ -52,7 +53,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { api, date, time, langNames, downloadJSON, localInput } from "./api";
+import { api, date, time, langNames, downloadFile, downloadJSON, localInput } from "./api";
 import { LoadEmpty, STATUS_LABELS, SearchBox, markdownHtml, plural, statusLabel, useData } from "./admin/common";
 import AssessmentEditor from "./admin/AssessmentEditor";
 import DuplicateAssessment from "./admin/DuplicateAssessment";
@@ -1415,7 +1416,9 @@ function Candidates({ reports = false }) {
     [sort, setSort] = useState(reports ? "score_desc" : "recent"),
     [minScore, setMinScore] = useState(""),
     [maxScore, setMaxScore] = useState(""),
-    [selected, setSelected] = useState(null);
+    [selected, setSelected] = useState(null),
+    [pdfBusy, setPdfBusy] = useState(false),
+    [pdfError, setPdfError] = useState("");
   const params = new URLSearchParams({ sort });
   if (assessment) params.set("assessment_id", assessment);
   if (search.trim()) params.set("search", search.trim());
@@ -1439,6 +1442,20 @@ function Candidates({ reports = false }) {
       setSelected(await api("/admin/candidates/" + c.id));
     } catch (e) {
       setSelected({ candidate: c, error: e.message });
+    }
+  };
+  // Every candidate's code and written approach with contact details and marks, for one
+  // assessment, filtered and sorted as on this page. The server can take a while for a big drive.
+  useEffect(() => setPdfError(""), [query]);
+  const downloadPdf = async () => {
+    setPdfBusy(true);
+    setPdfError("");
+    try {
+      await downloadFile("/admin/reports.pdf" + query, "walkwel-invigilation.pdf");
+    } catch (e) {
+      setPdfError(e.message);
+    } finally {
+      setPdfBusy(false);
     }
   };
   const completed = rows.filter((x) => x.status !== "in_progress").length,
@@ -1465,6 +1482,27 @@ function Candidates({ reports = false }) {
         <Button variant="secondary" icon={RefreshCw} onClick={reload}>
           Refresh
         </Button>
+        {reports && (
+          // The wrapper carries the hint: a disabled button shows no tooltip of its own.
+          <span
+            className="tip-target"
+            title={
+              assessment
+                ? "Every candidate's code and written approach, with contact details and marks, to review or print"
+                : "Choose an assessment to download its PDF"
+            }
+          >
+            <Button
+              variant="secondary"
+              icon={FileDown}
+              busy={pdfBusy}
+              disabled={!assessment}
+              onClick={downloadPdf}
+            >
+              {pdfBusy ? "Preparing PDF…" : "Invigilation PDF"}
+            </Button>
+          </span>
+        )}
         {/* Name, roll number, email and the marks of each part; every field is in the detailed file. */}
         <a
           className="btn btn-secondary"
@@ -1485,6 +1523,7 @@ function Candidates({ reports = false }) {
         </a>
       </PageHeading>
       {data && <Alert>{error}</Alert>}
+      <Alert>{pdfError}</Alert>
       {reports && (
         <div className="stats-grid">
           <Stat label="Candidates in view" value={rows.length} icon={Users} />

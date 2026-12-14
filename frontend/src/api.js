@@ -133,6 +133,50 @@ export const localInput = (value) => {
     .toISOString()
     .slice(0, 16);
 };
+// A file the server prepares (the invigilation PDF), fetched rather than linked so the page can
+// show that it is being prepared and say why it failed. Saved under the server's file name.
+export async function downloadFile(path, fallbackName, timeout = 180_000) {
+  let response;
+  try {
+    response = await fetch("/api/platform" + path, {
+      credentials: "same-origin",
+      headers: sebHeaders(),
+      signal: AbortSignal.timeout(timeout),
+    });
+  } catch (error) {
+    throw new ApiError(
+      error.name === "TimeoutError"
+        ? "The file is taking too long to prepare. Narrow the filters to fewer candidates and try again."
+        : "Could not reach the platform. Check your connection and try again.",
+      0,
+    );
+  }
+  if (!response.ok) {
+    if (response.status === 401) window.dispatchEvent(new Event("walkwel-session-expired"));
+    let detail;
+    try {
+      detail = (await response.json()).detail;
+    } catch {
+      detail = undefined;
+    }
+    throw new ApiError(
+      typeof detail === "string" ? detail : "The file could not be prepared. Please try again.",
+      response.status,
+      detail,
+    );
+  }
+  const blob = await response.blob();
+  const named = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "");
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = named ? named[1] : fallbackName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Some browsers start the download after click() returns; keep the file until then.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
 export const downloadJSON = (value, filename) => {
   const url = URL.createObjectURL(
     new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }),

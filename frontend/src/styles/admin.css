@@ -481,6 +481,10 @@
   flex-shrink: 0;
   gap: 10px;
 }
+/* Holds the hint of a button that may be disabled (a disabled button shows no tooltip). */
+.tip-target {
+  display: inline-flex;
+}
 
 /* Overview hero */
 .overview-hero {

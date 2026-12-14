@@ -2,7 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 
 COPY requirements.txt pyproject.toml ./
-RUN pip install --no-cache-dir -r requirements.txt "pytest>=8"
+RUN pip install --no-cache-dir -r requirements.txt "pytest>=8" "pypdf>=4"
 
 COPY codzo ./codzo
 COPY problems ./problems
