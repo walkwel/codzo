@@ -16,7 +16,8 @@ from codzo.platform import invigilation_pdf
 from codzo.platform.database import Candidate, ResponseChoice, Submission
 from test_both_answers import TWO_PROBLEMS, grade_all
 from test_platform import PREFIX, join, platform, submit  # noqa: F401  (fixture)
-from test_rounds import bank, rounds_assessment
+from test_question_times import option, save
+from test_rounds import bank, paper, question, rounds_assessment, shift, start
 from test_written_platform import complete_code, write, written, written_assessment  # noqa: F401  (fixture)
 
 # Set to a folder to keep each generated PDF there (for looking at the layout).
@@ -171,6 +172,9 @@ def test_every_candidate_with_contact_details_answers_and_marks(written):
                      "Python", "Coding marks 80 / 100", "80 / 100"):
         assert expected in asha, expected
     assert "seen[target-value],index" in flat(asha)  # the code itself
+    # A coding-only assessment: the coding round and the overall figures, no aptitude round.
+    assert "DSA (CODING) ROUND" in asha and "OVERALL" in asha and "APTITUDE ROUND" not in asha
+    assert flat("per problem") in flat(asha) and flat("Total time") in flat(asha)
     meera = pages["A002"]
     assert "Reviewed" in meera and "90 / 100" not in meera  # 90 % of 60 marks
     assert "54 / 60" in meera and "AI graded · review needed" in meera  # the second approach is not reviewed yet
@@ -252,6 +256,8 @@ def test_an_assessment_without_a_coding_round_and_older_attempts(written):
     reader = download(platform, aptitude_only["id"], name="no-coding")
     page = candidate_pages(reader)["Y001"]
     assert "This assessment has no coding round" in page and "Not started" in page  # joined, rules not yet accepted
+    # Only the rounds the assessment has: the aptitude round and the overall figures.
+    assert "APTITUDE ROUND" in page and "OVERALL" in page and "DSA" not in page
 
     # Attempts saved before both answers were kept still show their latest code.
     value = written_assessment(written)
@@ -265,6 +271,21 @@ def test_an_assessment_without_a_coding_round_and_older_attempts(written):
     assert "Accepted" in page and "seen[target-value],index" in flat(page)
 
 
+def count_statements(platform, assessment_id) -> int:
+    """How many SQL statements one download of the PDF runs."""
+    count = 0
+
+    def counted(*_):
+        nonlocal count
+        count += 1
+    event.listen(platform.db.engine, "before_cursor_execute", counted)
+    try:
+        download(platform, assessment_id)
+    finally:
+        event.remove(platform.db.engine, "before_cursor_execute", counted)
+    return count
+
+
 def test_the_number_of_queries_does_not_grow_with_candidates(written):
     platform, _ = written
     value = written_assessment(written, sets=TWO_PROBLEMS)
@@ -275,26 +296,84 @@ def test_the_number_of_queries_does_not_grow_with_candidates(written):
         write(client, problem_id="valid-parentheses", response=APPROACH)
         client.post(PREFIX + "/candidate/finalize")
 
-    def statements():
-        count = 0
-
-        def counted(*_):
-            nonlocal count
-            count += 1
-        event.listen(platform.db.engine, "before_cursor_execute", counted)
-        try:
-            download(platform, value["id"])
-        finally:
-            event.remove(platform.db.engine, "before_cursor_execute", counted)
-        return count
-
     student("Q001")
     grade_all(platform)
-    one = statements()
+    one = count_statements(platform, value["id"])
     for i in range(2, 8):
         student(f"Q{i:03}")
     grade_all(platform)
-    assert statements() == one
+    assert count_statements(platform, value["id"]) == one
+
+
+# ---------------------------------------------------------------- marks and times of each round
+
+@pytest.mark.parametrize("seconds, shown", [
+    (None, "—"), (0, "0.0 s"), (-5, "0.0 s"), (8.44, "8.4 s"), (9.97, "10 s"), (41, "41 s"), (59.6, "1 min"),
+    (320, "5 min 20 s"), (600, "10 min"), (1575, "26 min"), (3600, "1 h 00 min"), (3840, "1 h 04 min")])
+def test_times_read_at_a_glance(seconds, shown):
+    assert invigilation_pdf.duration(seconds) == shown
+
+
+def both_rounds_assessment(platform):
+    """Aptitude (four general questions and one technical) then coding, without lockdown so the clock can be moved."""
+    technical = question(platform, category="Technical aptitude", prompt="Which structure is first in, first out?",
+                         options=["Stack", "Queue", "Tree", "Graph"], correct_index=1)
+    return rounds_assessment(platform, questions=[*bank(platform, 4), technical], proctoring={"lockdown": False})
+
+
+def take_both_rounds(platform, value, roll, name):
+    """Sign in, spend ten minutes on the aptitude round (30 s on each general question, 90 s on the technical one,
+    two answered correctly) and twenty on a coding problem that is solved, then finish."""
+    client, attempt, _ = join(platform, value, roll=roll, name=name)
+    assert start(client).status_code == 200
+    shift(platform, attempt["id"], 10 * 60)
+    for q in paper(client)["questions"]:
+        body = {"seconds": 90 if q["section"] == "Technical aptitude" else 30, "away": 0, "visits": 1}
+        correct = {"What is 2 + 2?": "4", "Which structure is first in, first out?": "Queue"}.get(q["prompt"])
+        if correct:
+            body["option"] = option(q, correct)
+        save(client, q, **body)
+    assert client.post(PREFIX + "/candidate/rounds/aptitude/submit").status_code == 200
+    problem = client.post(PREFIX + "/candidate/rounds/coding/begin").json()["set"]["problems"][0]["id"]
+    shift(platform, attempt["id"], 20 * 60)
+    complete_code(platform, submit(client, f"request-{roll}", problem_id=problem, code=SOLUTION).json()["id"], 100)
+    assert client.post(PREFIX + "/candidate/finalize").json()["status"] == "completed"
+    return attempt
+
+
+def test_each_round_shows_its_marks_and_average_time(written):
+    platform, _ = written
+    value = both_rounds_assessment(platform)
+    take_both_rounds(platform, value, "R001", "Round Runner")
+    join(platform, value, roll="R002", name="Not Started")  # signed in, nothing begun
+
+    pages = candidate_pages(download(platform, value["id"], name="both-rounds"))
+    page = flat(pages["R001"])
+    for expected in (
+            # Aptitude round: both kinds of question together, then each on its own.
+            "APTITUDE ROUND", "2 / 5", "Average time 42 s per question", "Round time 10 min · 5 questions",
+            "General 1 / 4 · average 30 s", "Technical 1 / 1 · average 1 min 30 s",
+            # DSA (coding) round: one problem, so its average is the round time.
+            "DSA (CODING) ROUND", "100 / 100", "Average time 20 min per problem", "Round time 20 min · 1 problem",
+            # Overall: all the time over the five questions and the problem (1,800 s / 6 = 5 min).
+            "OVERALL", "102 / 105", "Average time 5 min", "per question or problem", "Total time 30 min · 6 in all"):
+        assert flat(expected) in page, expected
+    # Nothing begun: the marks are what is possible, and no time is made up.
+    waiting = flat(pages["R002"])
+    for expected in ("0 / 5", "0 / 100", "0 / 105", "Average time — per question", "Average time — per problem",
+                     "Average time — per question or problem", "Round time —", "Total time —"):
+        assert flat(expected) in waiting, expected
+    assert "in all" not in waiting
+
+
+def test_the_number_of_queries_does_not_grow_with_candidates_in_both_rounds(written):
+    platform, _ = written
+    value = both_rounds_assessment(platform)
+    take_both_rounds(platform, value, "Q001", "First")
+    one = count_statements(platform, value["id"])
+    for i in range(2, 5):
+        take_both_rounds(platform, value, f"Q{i:03}", f"Student {i}")
+    assert count_statements(platform, value["id"]) == one
 
 
 def synthetic(count: int) -> dict:
@@ -314,10 +393,14 @@ def synthetic(count: int) -> dict:
                               "summary": "Sound approach.", "verdict": "WRITTEN_EVALUATED"}
             items.append({"number": number, "problem_id": pid, "title": problems[pid]["title"], "points": 50, "percent": 70,
                           "earned": 35, "code": answer, "written": written_answer})
+        rounds = {"aptitude": {"score": 30, "max": 50, "avg_seconds": 41.2, "seconds": 1700, "count": 40,
+                               "parts": [("General", 20, 30, 38.5), ("Technical", 10, 20, 46.1)]},
+                  "coding": {"score": 70, "max": 100, "seconds": 1500, "count": 2, "avg_seconds": 750},
+                  "overall": {"score": 100, "max": 150, "seconds": 3200, "count": 42, "avg_seconds": 76.2}}
         people.append({"key": f"c{n + 1}", "name": f"Student {n:04}", "roll_number": f"23BCS{n:05}", "email": f"s{n}@example.edu",
                        "phone": "+91 90000 00000", "set_name": "Set A", "status": "Completed", "started": True, "score": 70,
                        "max_score": 100, "percentage": 70, "coding_score": 70, "coding_max": 100, "answer_mode": "mixed",
-                       "provisional": False, "rank": 1, "items": items})
+                       "provisional": False, "rank": 1, "rounds": rounds, "items": items})
     return {"title": "Load check", "coding": True, "allow_written": True, "problems": problems, "people": people,
             "everyone": count, "filters": []}
 

@@ -37,7 +37,7 @@ from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Flowable, Frame,
 from sqlalchemy import select
 from sqlalchemy.orm import load_only
 
-from .database import Submission
+from .database import Submission, now
 
 # Plain compressed streams, not ASCII85 text: smaller files, made faster. (Only this module uses ReportLab.)
 rl_config.useA85 = 0
@@ -114,6 +114,25 @@ def number(value) -> str:
 
 def out_of(value, maximum) -> str:
     return f"{number(value)} / {number(maximum)}"
+
+
+def duration(seconds) -> str:
+    """A time span to read at a glance: 8.4 s, 41 s, 5 min 20 s, 26 min, 1 h 04 min. "—" when unknown."""
+    if seconds is None:
+        return "—"
+    seconds = max(0.0, float(seconds))
+    if seconds < 9.95:
+        return f"{seconds:.1f} s"
+    whole = round(seconds)
+    if whole < 60:
+        return f"{whole} s"
+    minutes, rest = divmod(whole, 60)
+    if minutes < 10:  # seconds still matter for short spans
+        return f"{minutes} min {rest} s" if rest else f"{minutes} min"
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes:02d} min"
 
 
 def band(percent: float) -> tuple[str, str]:
@@ -232,9 +251,12 @@ def collect(db, assessment, shown: list[dict], everyone: list[dict], candidates:
 
     ``shown``: the reports in the PDF, filtered and sorted as on the page; ``everyone``: all the
     assessment's reports (for the rank and "showing N of M"); ``candidates``: Candidate rows by id."""
+    from .aptitude import aptitude_config, snapshot_map, split_technical, time_summaries
+    from .attempts import time_used
     from .router import bounded_score, coding_enabled, coding_entries, solution_state
 
     coding = coding_enabled(assessment)
+    aptitude = bool(aptitude_config(assessment).get("enabled"))
     snapshots = assessment.snapshots or {}
     problems: dict[str, dict] = {}
     plans, wanted, legacy = [], set(), set()
@@ -288,6 +310,44 @@ def collect(db, assessment, shown: list[dict], everyone: list[dict], candidates:
                 "review_note": str((result.get("manual_review") or {}).get("reason") or "") if row.kind == "written" else "",
                 "same_as": []}
 
+    # Marks and times of each round: the same sources as the CSV downloads, read for everyone shown at once.
+    timestamp = now()
+    paper_times: dict[str, dict] = {}
+    question_shots: dict[str, dict] = {}
+    if aptitude:
+        question_shots = snapshot_map(db, assessment.id)
+        paper_times = time_summaries(db, [candidates[r["id"]] for r in shown], {assessment.id: assessment},
+                                     {assessment.id: question_shots})
+
+    def rounds_of(report, candidate, problems_assigned: int) -> dict:
+        """Aptitude and coding round: marks, the time used and the average time per question or problem
+        (None where a round isn't part of the assessment or its time wasn't recorded), then the overall figures."""
+        split = split_technical(assessment, report["set_name"],
+                                {"score": report["aptitude_score"], "sections": report["aptitude_sections"]}, question_shots)
+        apt = None
+        if split:
+            recorded = paper_times.get(candidate.id) or {}
+            paper = ((candidate.attempt_state or {}).get("paper") or {}).get("questions") or []
+            parts = []
+            if split["aptitude_max"] > 0 and split["technical_max"] > 0:  # both kinds of question: show each
+                parts = [("General", split["aptitude"], split["aptitude_max"], recorded.get("aptitude_avg_seconds")),
+                         ("Technical", split["technical"], split["technical_max"], recorded.get("technical_avg_seconds"))]
+            apt = {"score": split["total"], "max": split["total_max"], "avg_seconds": recorded.get("round_avg_seconds"),
+                   "seconds": time_used(candidate, assessment, "aptitude", timestamp), "count": len(paper), "parts": parts}
+        cod = None
+        if coding:
+            seconds = time_used(candidate, assessment, "coding", timestamp)
+            cod = {"score": report["coding_score"], "max": report["coding_max"], "seconds": seconds, "count": problems_assigned,
+                   "avg_seconds": seconds / problems_assigned if seconds is not None and problems_assigned else None}
+        # Overall: all the time used, over every question and problem of the rounds that were started.
+        total, count = 0.0, 0
+        for part in (apt, cod):
+            if part and part["seconds"] is not None and part["count"]:
+                total, count = total + part["seconds"], count + part["count"]
+        overall = {"score": report["score"], "max": report["max_score"], "seconds": total if count else None, "count": count,
+                   "avg_seconds": total / count if count else None}
+        return {"aptitude": apt, "coding": cod, "overall": overall}
+
     # Rank by percentage among everyone in the assessment; candidates with equal marks share a rank.
     percentages = sorted((r["percentage"] for r in everyone), reverse=True)
     first_place = {}
@@ -316,7 +376,8 @@ def collect(db, assessment, shown: list[dict], everyone: list[dict], candidates:
             "score": report["score"], "max_score": report["max_score"], "percentage": report["percentage"],
             "coding_score": report["coding_score"], "coding_max": report["coding_max"],
             "answer_mode": report["answer_mode"], "provisional": bool(report["score_provisional"]),
-            "rank": first_place.get(report["percentage"], len(everyone)), "items": items})
+            "rank": first_place.get(report["percentage"], len(everyone)), "rounds": rounds_of(report, candidates[report["id"]], len(plan)),
+            "items": items})
 
     return {"title": assessment.title or "Assessment", "coding": coding, "allow_written": bool(assessment.allow_written),
             "problems": problems, "people": people, "everyone": len(everyone), "filters": []}
@@ -377,6 +438,7 @@ def styles() -> dict:
         "name": style("name", fontName=SANS_BOLD, fontSize=17, leading=21, textColor=colors.HexColor(INK)),
         "eyebrow": style("eyebrow", fontName=SANS_BOLD, fontSize=7, leading=9, textColor=colors.HexColor(INK_MUTED)),
         "big": style("big", fontName=SANS_BOLD, fontSize=20, leading=24),
+        "round_marks": style("round_marks", fontName=SANS_BOLD, fontSize=14.5, leading=18, spaceAfter=2),
         "problem": style("problem", fontName=SANS_BOLD, fontSize=11.5, leading=15, textColor=colors.HexColor(INDIGO_DARK)),
         "problem_marks": style("problem_marks", fontSize=9, leading=12, alignment=2, textColor=colors.HexColor(INK_MUTED)),
         "meta": style("meta", fontSize=8.3, leading=11.5, textColor=colors.HexColor(INK_MUTED), spaceBefore=6, spaceAfter=3),
@@ -957,6 +1019,46 @@ def written_paragraph(text: str, s) -> list:
     return [Paragraph(body, s["written"]), *note]
 
 
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" + ("" if n == 1 else "s")
+
+
+def rounds_strip(person, s):
+    """Each round side by side: marks, the average time per question or problem, and the time used.
+    The aptitude round also shows its two kinds of question when it has both."""
+    rounds = person["rounds"]
+    columns = []
+
+    def column(label, part, unit, time_label, how_many, extra=()):
+        pct = part["score"] * 100 / part["max"] if part["max"] else 0
+        used = f"{time_label} <b>{duration(part['seconds'])}</b>" + (f"  ·  {how_many}" if part["count"] else "")
+        cell = [Paragraph(label, s["eyebrow"]),
+                Paragraph(f"<font color='{band(pct)[0]}'>{out_of(part['score'], part['max'])}</font>", s["round_marks"]),
+                Paragraph(f"Average time <b>{duration(part['avg_seconds'])}</b> per {unit}", s["muted"]),
+                Paragraph(used, s["muted"])]
+        for name, score, maximum, average in extra:
+            cell.append(Paragraph(f"{name} <b>{out_of(score, maximum)}</b>  ·  average {duration(average)}", s["small"]))
+        columns.append(cell)
+
+    if rounds["aptitude"]:
+        apt = rounds["aptitude"]
+        column("APTITUDE ROUND", apt, "question", "Round time", _count(apt["count"], "question"), apt["parts"])
+    if rounds["coding"]:
+        cod = rounds["coding"]
+        column("DSA (CODING) ROUND", cod, "problem", "Round time", _count(cod["count"], "problem"))
+    if not columns:
+        return None
+    column("OVERALL", rounds["overall"], "question or problem", "Total time", f"{rounds['overall']['count']} in all")
+    strip = Table([columns], colWidths=[FRAME_WIDTH / len(columns)] * len(columns))
+    strip.setStyle(TableStyle([("BACKGROUND", (0, 0), (-2, 0), colors.HexColor(INDIGO_SOFT)),
+                               ("BACKGROUND", (-1, 0), (-1, 0), colors.HexColor(band(person["percentage"])[1])),
+                               ("LINEAFTER", (0, 0), (-2, 0), 1.5, colors.white), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                               ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                               ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                               ("ROUNDEDCORNERS", [7, 7, 7, 7])]))
+    return strip
+
+
 def candidate_story(data, person, s, first: bool, found: dict) -> list:
     pct = person["percentage"]
     colour, soft = band(pct)
@@ -984,7 +1086,9 @@ def candidate_story(data, person, s, first: bool, found: dict) -> list:
                               ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 10),
                               ("TOPPADDING", (0, 0), (-1, -1), 9), ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
                               ("ROUNDEDCORNERS", [7, 7, 7, 7])]))
-    story += [card, Spacer(1, 4 * mm)]
+    story += [card, Spacer(1, 3 * mm)]
+    if strip := rounds_strip(person, s):
+        story += [strip, Spacer(1, 4 * mm)]
     if not data["coding"]:
         story.append(Paragraph("This assessment has no coding round, so there is no code or written approach to show.", s["note"]))
         return story

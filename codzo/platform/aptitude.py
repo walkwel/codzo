@@ -828,9 +828,12 @@ def time_summaries(db, candidates: list[Candidate], assessments: dict[str, Asses
             away += gone
             if time_flags(on, gone, _answered_correctly(a, payload, item["id"], answer), medians[c.assessment_id].get(item["id"])):
                 flagged += 1
+        questions = totals["aptitude"][1] + totals["technical"][1]
         summaries[c.id] = {"aptitude_avg_seconds": round(totals["aptitude"][0] / totals["aptitude"][1], 1) if totals["aptitude"][1] else None,
                            "technical_avg_seconds": round(totals["technical"][0] / totals["technical"][1], 1) if totals["technical"][1] else None,
-                           "aptitude_away_seconds": round(away, 1), "aptitude_flagged_questions": flagged}
+                           "aptitude_away_seconds": round(away, 1), "aptitude_flagged_questions": flagged,
+                           # The whole round (both parts together), for the invigilation PDF; the downloads don't use it.
+                           "round_avg_seconds": round((totals["aptitude"][0] + totals["technical"][0]) / questions, 1) if questions else None}
     return summaries
 
 
