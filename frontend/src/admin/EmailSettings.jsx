@@ -283,7 +283,7 @@ export default function EmailSettings() {
           <div className="panel mail-card">
             <CardTitle number="2" title="Sender" text="What students see in their inbox." />
             <div className="mail-fields two">
-              <Field label="Sender name" error={errors.sender_name} hint={`Shown as the sender. Empty uses “${data.default_sender_name}”.`}>
+              <Field label="Sender name" error={errors.sender_name} hint={`${provider === "microsoft365" ? "Used in the emails' wording. As the sender, Microsoft 365 shows the mailbox's own name." : "Shown as the sender."} Empty uses “${data.default_sender_name}”.`}>
                 <input
                   value={form.sender_name}
                   maxLength={120}

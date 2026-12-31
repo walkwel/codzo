@@ -23,11 +23,24 @@ import { CANDIDATE_FIELDS, FIELD_LABELS, fieldProblem, formProblems, problemSumm
 import { Alert, Brand, Button, Field, Loading } from "./ui";
 const Admin = lazy(() => import("./Admin"));
 const Candidate = lazy(() => import("./Candidate"));
+const Onboarding = lazy(() => import("./onboarding/Onboarding"));
 
 // "/" is the candidate sign-in only; administrators sign in at "/admin".
 const isAdminPath = () => location.pathname.replace(/\/+$/, "") === "/admin";
 
+// "/onboarding/<link>" is a selected candidate's joining form. It has its own sign-in, so it
+// never looks at (or ends) an assessment or administrator session in the same browser.
 export default function App() {
+  if (/^\/onboarding(\/|$)/.test(location.pathname))
+    return (
+      <Suspense fallback={<Loading />}>
+        <Onboarding />
+      </Suspense>
+    );
+  return <Platform />;
+}
+
+function Platform() {
   const [session, setSession] = useState(undefined),
     [error, setError] = useState("");
   const refresh = useCallback(async () => {

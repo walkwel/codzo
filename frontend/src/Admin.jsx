@@ -50,6 +50,7 @@ import {
   Trash2,
   Trophy,
   Upload,
+  UserRoundPlus,
   Users,
   X,
 } from "lucide-react";
@@ -79,6 +80,7 @@ import {
 
 // The problem studio carries the code editor; it loads only when a problem is opened.
 const ProblemStudio = lazy(() => import("./admin/ProblemStudio"));
+const Onboarding = lazy(() => import("./admin/onboarding"));
 
 const navItems = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -88,6 +90,7 @@ const navItems = [
   { id: "problems", label: "Coding test library", icon: Code2 },
   { id: "candidates", label: "Candidates", icon: Users },
   { id: "reports", label: "Reports & insights", icon: BarChart3 },
+  { id: "onboarding", label: "Onboarding", icon: UserRoundPlus },
   { id: "email", label: "Email settings", icon: Mail },
 ];
 export default function Admin({ session, logout }) {
@@ -97,6 +100,9 @@ export default function Admin({ session, logout }) {
     [refreshKey, setRefreshKey] = useState(0),
     [monitorTarget, setMonitorTarget] = useState(""),
     [logoutError, setLogoutError] = useState("");
+  // Forms to review and questions waiting in onboarding.
+  const { data: joiners, reload: reloadJoiners } = useData("/admin/onboarding/summary", 60000);
+  const waiting = (joiners?.questions || 0) + (joiners?.submitted || 0);
   const navigate = (id, target = "") => {
     setPage(id);
     setMonitorTarget(target);
@@ -126,6 +132,11 @@ export default function Admin({ session, logout }) {
               <Icon size={19} />
               <span>{label}</span>
               {id === "overview" && <span className="nav-active-dot" />}
+              {id === "onboarding" && waiting > 0 && (
+                <span className="nav-count" title={`${plural(joiners.submitted, "form")} to review, ${plural(joiners.questions, "question")} waiting`}>
+                  {waiting}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -225,6 +236,10 @@ export default function Admin({ session, logout }) {
             <Problems />
           ) : page === "candidates" || page === "reports" ? (
             <Candidates key={page} reports={page === "reports"} />
+          ) : page === "onboarding" ? (
+            <Suspense fallback={<Loading />}>
+              <Onboarding who={session.user?.username || ""} navigate={navigate} onChanged={reloadJoiners} />
+            </Suspense>
           ) : page === "email" ? (
             <EmailSettings />
           ) : (

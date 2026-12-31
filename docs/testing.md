@@ -491,3 +491,46 @@ overlaps on save and publish). See [written solutions](written-solutions.md) and
 
 Not verified here: go-judge for these flows, a real OpenAI grader, and a deploy with
 old and new containers running together (the safety net is covered by a test).
+
+## Onboarding, and code saved but never submitted — 31 December 2026
+
+Changes covered: the **Onboarding** section for HR and the private joining page for
+selected candidates (see [onboarding](onboarding.md)); and the candidate card and
+Invigilation PDF now show code or a written approach that was saved but never submitted,
+without marks.
+
+- **Onboarding backend: 93 tests** in `tests/test_onboarding.py`, on SQLite and (all but
+  the 59 shared rule examples, which need no database) on PostgreSQL 16. They cover who can
+  open a link, the sign-in code and its limits, every answer rule, documents checked by
+  content and stored encrypted, submit, corrections, questions, everything HR can change,
+  downloads, and deletion.
+- **Microsoft 365:** the application's own mail code sends every kind of onboarding email to
+  a stand-in for Microsoft's sign-in and send addresses. The tests check what arrives, and
+  what HR sees when Microsoft asks to slow down or refuses.
+- **Other backend tests: 607 passed, 21 skipped** (the `sandbox` tests; go-judge was not
+  running). `tests/test_saved_work.py`: 7, also on PostgreSQL.
+- **As the pipeline runs it:** the whole backend suite also passes on Python 3.12 with the
+  newest package versions `requirements.txt` allows (FastAPI 0.170, SQLAlchemy 2.1,
+  Starlette 1.11). Two of the new tests did not at first, and were corrected.
+- **Unit tests: 70 passed.** `onboardingRules.test.js` judges the same examples as the
+  server (`tests/onboarding_rules.json`).
+- **Browser: `onboarding.spec.js` (4 journeys) passes:** HR selects and sends; HR changes
+  the form, emails, ending page, company brief and options; only the invited person gets
+  in; a joiner fills in the whole form, submits, reads the brief and asks, then HR answers,
+  asks for a change, approves, downloads and deletes. Screens were reviewed at 1440 and
+  390 px.
+- **Found while testing and fixed:** a spreadsheet or ZIP download failed when someone was
+  deleted at the same moment. Downloads now read first, note the download in a short step
+  of their own, and leave out anyone deleted meanwhile.
+- **Browser regression: every other spec passes** except the known camera-allowance check
+  in `capture-environment.spec.js` (see 10 December). With two or three suites at once,
+  `platform`, `rounds`, `question-times` and `snapshot-compaction` each timed out once and
+  passed alone. In one such run a deleted person was still listed after 15 seconds.
+- **Likely cause of the timeouts:** a loaded machine and slow writes to the SQLite test
+  database, not the application. A watcher on the server caught a request waiting inside
+  SQLite's commit for 2.7 seconds, and *Publish* took 14.5 seconds in a loaded run. The
+  live server uses PostgreSQL. The list now drops a deleted person as soon as the server
+  confirms, and the spec checks the server's reply.
+
+Not verified here: delivery through a real mail provider (the tests use a local SMTP
+server and a stand-in for Microsoft 365), and the live server's own settings.

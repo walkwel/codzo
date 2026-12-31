@@ -43,6 +43,8 @@ from .platform.aptitude import router as aptitude_router
 from .platform.invitations import router as invitations_router
 from .platform.assessment_copy import router as assessment_copy_router
 from .platform.mail_settings import router as mail_settings_router
+from .platform.onboarding import router as onboarding_router
+from .platform.onboarding_admin import router as onboarding_admin_router
 from .platform.proctoring import router as proctoring_router
 from .platform.problem_studio import router as problem_studio_router
 from .platform.media_compaction import MediaCompactor, router as media_compaction_router
@@ -91,6 +93,8 @@ app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
 app.include_router(invitations_router)
 app.include_router(assessment_copy_router)
 app.include_router(mail_settings_router)
+app.include_router(onboarding_router)
+app.include_router(onboarding_admin_router)
 app.include_router(platform_router)
 app.include_router(aptitude_router)
 app.include_router(proctoring_router)
@@ -110,6 +114,11 @@ def body_limit(path: str) -> int:
         return 1024 * 1024  # questions may carry a figure image
     if path.startswith("/api/platform/admin/assessments/") and path.endswith(("/invitations/preview", "/invitations/import")):
         return 2 * 1024 * 1024  # an invitation list (2,000 students, UTF-16 at worst)
+    if path.startswith("/api/platform/onboarding/"):
+        # One document (up to 10 MB, the web server's own limit), or a long form's answers.
+        return 10 * 1024 * 1024 if path == "/api/platform/onboarding/files" else 1024 * 1024
+    if path.startswith("/api/platform/admin/onboarding/config/"):
+        return 5 * 1024 * 1024  # the company brief carries its photos
     return 256 * 1024
 
 
@@ -251,9 +260,12 @@ async def submit(request: Request, body: SubmissionRequest) -> SubmissionResult:
         raise HTTPException(400, str(e)) from e
 
 
-# One single-page app: "/" is the candidate sign-in, "/admin" the administrator sign-in.
+# One single-page app: "/" is the candidate sign-in, "/admin" the administrator sign-in, and
+# "/onboarding/<link>" a selected candidate's joining form.
 @app.get("/", include_in_schema=False)
 @app.get("/admin", include_in_schema=False)
+@app.get("/onboarding", include_in_schema=False)
+@app.get("/onboarding/{token}", include_in_schema=False)
 async def platform_home() -> FileResponse:
     index = STATIC / "app" / "index.html"
     if not index.exists():

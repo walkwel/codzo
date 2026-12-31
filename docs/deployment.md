@@ -181,13 +181,13 @@ Passwords and client secrets are write-only: after saving, the page shows only t
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-Keep the key with the server's other secrets. Without it, the page says passwords are stored unencrypted; after setting it, save the email settings once to encrypt them. If the key is lost or changed, the saved password can no longer be read: the page asks for it again. To change the key, set `CODZO_SECRET_KEY=new-key,old-key`, save the email settings once (every save encrypts with the first key), then remove the old key. Each save is written to the audit log as `mail.settings`, naming the settings that changed (never a password); two administrators editing at once cannot overwrite each other (the second save is refused with a prompt to reload).
+Keep the key with the server's other secrets. Without it, the page says passwords are stored unencrypted; after setting it, save the email settings once to encrypt them. If the key is lost or changed, the saved password can no longer be read: the page asks for it again. To change the key, set `CODZO_SECRET_KEY=new-key,old-key`, save the email settings once (every save encrypts with the first key), then remove the old key. **If you use Onboarding, keep the old key in the list**: candidates' answers and documents stay encrypted with the key they were saved with (see [Onboarding](onboarding.md#for-whoever-runs-the-server)). Each save is written to the audit log as `mail.settings`, naming the settings that changed (never a password); two administrators editing at once cannot overwrite each other (the second save is refused with a prompt to reload).
 
 Two email-related settings stay in `.env`, since they belong to the server rather than the mail service:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `CODZO_SECRET_KEY` | empty (secrets stored unencrypted) | Encrypts the saved email password or client secret (above). |
+| `CODZO_SECRET_KEY` | empty (secrets stored unencrypted) | Encrypts the saved email password or client secret (above), and all onboarding answers and documents. Onboarding does not start without it. |
 | `CODZO_INVITE_LINK_BASE` | first `https://` origin in `CODZO_PUBLIC_ORIGIN` | The link in emails is `<base>/?code=CODE`, which opens the join page with the code filled in. |
 | `CODZO_MAIL_TIMEZONE` | `Asia/Kolkata` | Time zone of the opening/closing times in emails (an IANA name, or an offset such as `+05:30`). |
 
@@ -205,7 +205,7 @@ Deliverability: the sender's domain should publish SPF and DKIM (and ideally DMA
 
 ## Backups and restoration
 
-Back up the separately managed PostgreSQL database, the problem bank and the `platform-media` snapshot volume together before and after each assessment. Reports contain personal information (including each candidate's phone number and email address) and candidate source code; restrict backup access and establish your retention policy. When the retention period ends, an administrator can delete an assessment from **Assessments** (the trash icon on its card). This permanently removes the assessment with its candidates, answers, submissions, scores, session events and stored snapshots, and writes an `assessment.delete` entry to the audit log (the title and counts only). It is refused while a candidate is still taking the assessment: close it first, which ends their attempts. Export the CSV report beforehand if the results must be kept.
+Back up the separately managed PostgreSQL database, the problem bank and the `platform-media` volume (snapshots and onboarding documents) together before and after each assessment. Reports contain personal information (including each candidate's phone number and email address) and candidate source code; restrict backup access and establish your retention policy. When the retention period ends, an administrator can delete an assessment from **Assessments** (the trash icon on its card). This permanently removes the assessment with its candidates, answers, submissions, scores, session events and stored snapshots, and writes an `assessment.delete` entry to the audit log (the title and counts only). It is refused while a candidate is still taking the assessment: close it first, which ends their attempts. Export the CSV report beforehand if the results must be kept.
 
 Example for a PostgreSQL container named `common-postgres` and database/user `codzo`/`postgres`: write the binary archive inside the container, then copy it out. Adapt names to your database configuration.
 

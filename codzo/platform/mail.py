@@ -42,13 +42,15 @@ from types import SimpleNamespace
 from urllib.parse import quote
 
 import httpx
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, case, or_, select, text, update
 
 from .database import Invitation, MailSettings, MaintenanceTask, OutboundEmail, Throttle, maintenance_state, now
 from .secret_box import SecretUnreadable, unseal
 
 logger = logging.getLogger(__name__)
 
+CODE_KIND = "onboarding_code"  # OutboundEmail.kind of a sign-in code: sent before anything else
+CODE_LIFE = 600  # seconds a sign-in code works (onboarding.py)
 MAIL_STATE = "mail"  # MaintenanceTask row: pause/halt shared by every worker, and the sender's heartbeat
 MAX_ATTEMPTS = 6
 RETRY_DELAYS = (30, 60, 120, 300, 600)  # seconds before the 2nd to 6th try
@@ -417,10 +419,10 @@ def queue_invitations(db, assessment, invitations, *, actor: str, config: MailCo
 def build_message(config: MailConfig, row) -> EmailMessage:
     message = EmailMessage()
     message["Subject"] = row.subject
-    message["From"] = Address(display_name=config.sender_name, addr_spec=config.sender)
+    message["From"] = Address(display_name=getattr(row, "from_name", "") or config.sender_name, addr_spec=config.sender)
     message["To"] = Address(display_name=row.to_name or "", addr_spec=row.to_address)
-    if config.reply_to:
-        message["Reply-To"] = Address(addr_spec=config.reply_to)
+    if reply_to := getattr(row, "reply_to", "") or config.reply_to:
+        message["Reply-To"] = Address(addr_spec=reply_to)
     message["Date"] = formatdate(usegmt=True)
     message["Message-ID"] = make_msgid(idstring=row.id[:16], domain=config.sender.rsplit("@", 1)[-1])
     message["Auto-Submitted"] = "auto-generated"  # asks mail servers not to send out-of-office replies
@@ -479,6 +481,9 @@ class SmtpTransport:
                 client.login(c.smtp_username, c.smtp_password)
         except smtplib.SMTPAuthenticationError as exc:
             self._drop(client)
+            if re.search(r"unauthori[sz]ed ip", _reply(exc), re.IGNORECASE):  # Brevo's authorised-IP list, for example
+                raise MailError("halt", f"The mail service doesn't accept this server's IP address ({_reply(exc)}). Add the server's "
+                                        "public IP address to the authorised IPs in your mail service's security settings.") from None
             raise MailError("halt", f"The mail server refused the username or password ({_reply(exc)}). "
                                     "Check the username and password on the Email settings page.") from None
         except smtplib.SMTPNotSupportedError as exc:
@@ -588,9 +593,10 @@ class GraphTransport:
         recipient = {"address": row.to_address, **({"name": row.to_name} if row.to_name else {})}
         payload = {"message": {"subject": row.subject, "body": {"contentType": "HTML", "content": row.html_body},
                                "toRecipients": [{"emailAddress": recipient}]},
-                   "saveToSentItems": True}
-        if self.config.reply_to:
-            payload["message"]["replyTo"] = [{"emailAddress": {"address": self.config.reply_to}}]
+                   # A copy in the mailbox's Sent Items is a useful record, except of a sign-in code.
+                   "saveToSentItems": getattr(row, "kind", "") != CODE_KIND}
+        if reply_to := getattr(row, "reply_to", "") or self.config.reply_to:
+            payload["message"]["replyTo"] = [{"emailAddress": {"address": reply_to}}]
         url = self.SEND.format(sender=quote(self.config.sender, safe="@"))
         response = None
         for fresh in (False, True):
@@ -661,7 +667,8 @@ def _due(timestamp: float):
 
 def _snapshot(row: OutboundEmail) -> SimpleNamespace:
     return SimpleNamespace(id=row.id, kind=row.kind, invitation_id=row.invitation_id, to_address=row.to_address,
-                           to_name=row.to_name, subject=row.subject, text_body=row.text_body, html_body=row.html_body)
+                           to_name=row.to_name, subject=row.subject, text_body=row.text_body, html_body=row.html_body,
+                           from_name=row.from_name or "", reply_to=row.reply_to or "")
 
 
 class MailSender:
@@ -728,8 +735,14 @@ class MailSender:
     def _claim(self, config: MailConfig, timestamp: float) -> list[SimpleNamespace]:
         with self.database.sessions.begin() as db:
             self._begin(db)
+            # A code held up past its life would only confuse: it is dropped, and the candidate asks for a new one.
+            db.execute(update(OutboundEmail).where(OutboundEmail.kind == CODE_KIND, OutboundEmail.status == "queued",
+                                                   OutboundEmail.created_at < timestamp - CODE_LIFE)
+                       .values(status="cancelled", last_error="The code expired before it could be sent", text_body="", html_body=""))
+            # A sign-in code goes first (someone is waiting for it), then a test, then the rest in order.
+            urgency = case((OutboundEmail.kind == CODE_KIND, 0), (OutboundEmail.kind == "test", 1), else_=2)
             query = (select(OutboundEmail).where(_due(timestamp))
-                     .order_by(OutboundEmail.kind != "test", OutboundEmail.created_at, OutboundEmail.id).limit(BATCH))
+                     .order_by(urgency, OutboundEmail.created_at, OutboundEmail.id).limit(BATCH))
             if not self.database.is_sqlite:
                 query = query.with_for_update(skip_locked=True)
             rows = db.scalars(query).all()
@@ -823,6 +836,9 @@ class MailSender:
                     invitation.email_error = f"Retrying: {error.message}"
             if invitation is not None:
                 invitation.updated_at = timestamp
+            if current.onboarding_id:
+                from .onboarding_mail import email_finished
+                email_finished(db, current, timestamp)
 
     def _stop(self, config: MailConfig, error: MailError, rows: list[SimpleNamespace]):
         """Pause or halt sending; the unsent emails go back to the queue without using a try."""

@@ -332,7 +332,8 @@ class OutboundEmail(Base):
     __tablename__ = "platform_outbound_emails"
     __table_args__ = (Index("ix_platform_outbound_emails_due", "status", "next_attempt_at"),)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
-    kind: Mapped[str] = mapped_column(String(16), default="invitation")  # invitation | test
+    # invitation | test | onboarding (link, reminder) | onboarding_code | onboarding_note
+    kind: Mapped[str] = mapped_column(String(16), default="invitation")
     assessment_id: Mapped[str | None] = mapped_column(ForeignKey("platform_assessments.id"), nullable=True, index=True)
     invitation_id: Mapped[str | None] = mapped_column(ForeignKey("platform_invitations.id"), nullable=True, index=True)
     to_address: Mapped[str] = mapped_column(String(254))
@@ -349,6 +350,11 @@ class OutboundEmail(Base):
     created_by: Mapped[str] = mapped_column(String(32), default="")
     created_at: Mapped[float] = mapped_column(Float, default=now)
     sent_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Onboarding emails: whose they are, and their own sender name and reply address ("" uses
+    # the Email settings page's).
+    onboarding_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    from_name: Mapped[str] = mapped_column(String(120), default="")
+    reply_to: Mapped[str] = mapped_column(String(254), default="")
 
 
 class MailSettings(Base):
@@ -481,6 +487,125 @@ class Throttle(Base):
     count: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class OnboardingConfig(Base):
+    """What the HR team customises for onboarding, one row per part (onboarding_content.PARTS:
+    the form, the emails, the ending page, the company brief, the options). A part nobody has
+    saved yet has no row and uses the built-in default. ``version`` counts saves, so two
+    administrators editing at once can't overwrite each other unawares."""
+    __tablename__ = "platform_onboarding_config"
+    key: Mapped[str] = mapped_column(String(16), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+    version: Mapped[int] = mapped_column(Integer, default=0)
+    updated_by: Mapped[str] = mapped_column(String(32), default="")
+    updated_at: Mapped[float] = mapped_column(Float, default=now)
+
+
+class OnboardingPerson(Base):
+    """One person HR has started onboarding: their link, sign-in code and joining form.
+
+    Name, email and phone are copied from the candidate, so deleting the assessment leaves
+    onboarding untouched. ``answers`` is sealed JSON (secret_box); documents are
+    OnboardingFile rows. ``form_snapshot`` keeps the form exactly as it was when submitted."""
+    __tablename__ = "platform_onboarding_people"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    token: Mapped[str] = mapped_column(Text)  # sealed: only used to write the link again
+    candidate_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    assessment_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    assessment_title: Mapped[str] = mapped_column(String(160), default="")
+    name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    phone: Mapped[str] = mapped_column(String(32), default="")
+    roll_number: Mapped[str] = mapped_column(String(80), default="")
+    course: Mapped[str] = mapped_column(String(120), default="")
+    status: Mapped[str] = mapped_column(String(16), default="invited", index=True)  # invited | in_progress | submitted | changes | approved
+    created_by: Mapped[str] = mapped_column(String(32), default="")
+    created_at: Mapped[float] = mapped_column(Float, default=now)
+    updated_at: Mapped[float] = mapped_column(Float, default=now)
+    # The link and its email
+    expires_at: Mapped[float] = mapped_column(Float)
+    closed_at: Mapped[float | None] = mapped_column(Float, nullable=True)  # HR switched the link off
+    email_status: Mapped[str] = mapped_column(String(12), default="not_sent")  # not_sent | queued | sent | failed
+    email_error: Mapped[str] = mapped_column(Text, default="")
+    email_sent_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    emails_sent: Mapped[int] = mapped_column(Integer, default=0)
+    # Signing in: the one-time code (only its keyed hash) and the limits on guessing
+    code_hash: Mapped[str] = mapped_column(String(64), default="")
+    code_expires_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    code_sent_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    code_tries: Mapped[int] = mapped_column(Integer, default=0)
+    limits: Mapped[dict] = mapped_column(JSON, default=dict)  # {"codes"|"wrong"|"details": [window start, count]}
+    locked_until: Mapped[float | None] = mapped_column(Float, nullable=True)
+    opened_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    verified_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_active_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # The form
+    answers: Mapped[str] = mapped_column(Text, default="")
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+    progress: Mapped[dict] = mapped_column(JSON, default=dict)  # {"done": n, "total": n}
+    form_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    form_version: Mapped[int] = mapped_column(Integer, default=0)
+    submitted_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    submitted_ip: Mapped[str] = mapped_column(String(64), default="")
+    submissions: Mapped[int] = mapped_column(Integer, default=0)
+    # The HR team's side
+    seen_at: Mapped[float | None] = mapped_column(Float, nullable=True)  # last time HR opened this person
+    changes_note: Mapped[str] = mapped_column(Text, default="")  # what to correct, shown to the candidate
+    note: Mapped[str] = mapped_column(Text, default="")  # private
+    approved_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    approved_by: Mapped[str] = mapped_column(String(32), default="")
+    question_status: Mapped[str] = mapped_column(String(10), default="")  # "" | open | answered | closed
+    question_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class OnboardingSession(Base):
+    """A verified candidate's browser: separate from assessment and administrator sessions."""
+    __tablename__ = "platform_onboarding_sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    person_id: Mapped[str] = mapped_column(ForeignKey("platform_onboarding_people.id"), index=True)
+    created_at: Mapped[float] = mapped_column(Float, default=now)
+    seen_at: Mapped[float] = mapped_column(Float, default=now)
+    expires_at: Mapped[float] = mapped_column(Float)
+
+
+class OnboardingFile(Base):
+    """A document a candidate uploaded, stored (sealed) under the media folder."""
+    __tablename__ = "platform_onboarding_files"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    person_id: Mapped[str] = mapped_column(ForeignKey("platform_onboarding_people.id"), index=True)
+    field_id: Mapped[str] = mapped_column(String(40))
+    name: Mapped[str] = mapped_column(String(160))
+    kind: Mapped[str] = mapped_column(String(8))  # pdf | jpg | png | doc | docx, from the file's own content
+    size: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    path: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[float] = mapped_column(Float, default=now)
+
+
+class OnboardingMessage(Base):
+    """One message between a candidate and the HR team."""
+    __tablename__ = "platform_onboarding_messages"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    person_id: Mapped[str] = mapped_column(ForeignKey("platform_onboarding_people.id"), index=True)
+    sender: Mapped[str] = mapped_column(String(10))  # candidate | hr
+    author: Mapped[str] = mapped_column(String(120), default="")  # the administrator, never shown to the candidate
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[float] = mapped_column(Float, default=now)
+    read_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class OnboardingEvent(Base):
+    """The timeline HR sees for one person: links sent, sign-ins, uploads, downloads…"""
+    __tablename__ = "platform_onboarding_events"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    person_id: Mapped[str] = mapped_column(ForeignKey("platform_onboarding_people.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))
+    actor: Mapped[str] = mapped_column(String(120), default="")  # an administrator's name; "" = the candidate
+    detail: Mapped[str] = mapped_column(Text, default="")
+    ip: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[float] = mapped_column(Float, default=now)
+
+
 def _pool_setting(name: str, default: int, *, minimum: int) -> int:
     """A whole-number pool setting from the environment; anything invalid keeps the default."""
     try:
@@ -571,6 +696,9 @@ class Database:
                 # and older releases use kind/submission_id alone).
                 "platform_response_choices": {"code_submission_id": "VARCHAR(32)", "written_submission_id": "VARCHAR(32)"},
                 "platform_events": {"severity": "VARCHAR(10) NOT NULL DEFAULT 'info'", "round": "VARCHAR(16)"},
+                # Onboarding emails (additive: older releases send them like any other email).
+                "platform_outbound_emails": {"onboarding_id": "VARCHAR(32)", "from_name": "VARCHAR(120) NOT NULL DEFAULT ''",
+                                             "reply_to": "VARCHAR(254) NOT NULL DEFAULT ''"},
                 # Background snapshot compression (nullable: older releases simply ignore them).
                 "platform_proctor_media": {"compressed_at": "FLOAT", "original_size": "INTEGER"},
             }
@@ -582,6 +710,8 @@ class Database:
             # New databases get it from the model; existing ones once their columns exist.
             connection.execute(text("CREATE INDEX IF NOT EXISTS ix_platform_proctor_media_compressed "
                                     "ON platform_proctor_media (compressed_at, created_at)"))
+            connection.execute(text("CREATE INDEX IF NOT EXISTS ix_platform_outbound_emails_onboarding_id "
+                                    "ON platform_outbound_emails (onboarding_id)"))
             if version is None:
                 connection.execute(text(f"INSERT INTO platform_schema_version (id, version) VALUES (1, {SCHEMA_VERSION})"))
             elif version < SCHEMA_VERSION:

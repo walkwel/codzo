@@ -16,6 +16,8 @@ changed in the database is refused rather than misread.
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import os
 from functools import lru_cache
 
@@ -77,3 +79,29 @@ def unseal(stored: str) -> str:
 
 def is_sealed(stored: str) -> bool:
     return stored.startswith(SEALED)
+
+
+def seal_bytes(data: bytes) -> bytes:
+    """The stored form of a file (an onboarding document), sealed like the secrets above."""
+    keys = _keys()
+    return PLAIN.encode() + data if not keys else SEALED.encode() + _box(keys).encrypt(data)
+
+
+def unseal_bytes(stored: bytes) -> bytes:
+    """The file back from its stored form; raises :class:`SecretUnreadable`."""
+    if stored.startswith(PLAIN.encode()):
+        return stored[len(PLAIN):]
+    keys = _keys()
+    if stored.startswith(SEALED.encode()) and keys:
+        try:
+            return _box(keys).decrypt(stored[len(SEALED):])
+        except InvalidToken:
+            pass
+    raise SecretUnreadable
+
+
+def keyed_hash(value: str) -> str:
+    """A hash only this server can make, for short values (a 6-digit code) that a plain hash
+    would give away to anyone holding the database."""
+    key = hashlib.sha256(b"codzo keyed hash v1:" + "".join(_keys()[:1]).encode()).digest()
+    return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
