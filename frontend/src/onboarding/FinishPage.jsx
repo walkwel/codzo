@@ -1,43 +1,43 @@
-// The ending page: what to bring, the company brief and questions for HR.
-import React, { useState } from "react";
-import { ArrowUpRight, Backpack, Building2, Check, MessageCircleQuestion, PartyPopper } from "lucide-react";
+// The ending page: what to bring, the way into the company brief, the joining day hour by hour
+// (always open, so nobody misses it) and, at the end, questions for HR.
+import React, { useRef, useState } from "react";
+import { ArrowDown, ArrowUpRight, Backpack, Building2, CalendarClock, Check, MessageCircleQuestion, PartyPopper } from "lucide-react";
 import { date, time } from "../api";
 import Chat from "./Chat";
+import Confetti from "./Confetti";
+import JoiningDay from "./JoiningDay";
+import { slideTo } from "./motion";
 
-const PIECES = Array.from({ length: 36 }, (_, i) => ({
-  "--x": `${(i * 37) % 100}%`,
-  "--d": `${((i * 13) % 20) / 10}s`,
-  "--t": `${3 + ((i * 7) % 20) / 10}s`,
-  "--r": `${(i * 47) % 360}deg`,
-  "--c": ["#eacb86", "#9d9af6", "#ffffff", "#13a57a", "#4d48df", "#dcb258"][i % 6],
-}));
-
-export default function FinishPage({ finish, submittedAt, justSubmitted, messages, onSend, onOpenCompany, opening, companyError, contact }) {
+// `root` is what scrolls in HR's previews; `questions` is where the page's header leads.
+export default function FinishPage({ finish, day, root, questions, submittedAt, justSubmitted, messages, onSend, onOpenCompany, opening, companyError, contact }) {
   const [packed, setPacked] = useState({});
+  const plan = useRef(null);
   const count = Object.values(packed).filter(Boolean).length;
   return (
     <div className="ob-finish">
-      <section className="ob-finish-hero">
-        {justSubmitted && (
-          <div className="ob-confetti" aria-hidden="true">
-            {PIECES.map((style, i) => (
-              <i key={i} style={style} />
-            ))}
-          </div>
-        )}
-        <span className="ob-seal">
-          <PartyPopper size={34} />
-        </span>
-        <h1>{finish.headline}</h1>
-        <p>{finish.message}</p>
-        {submittedAt && (
-          <span className="ob-chip gold">
-            <Check size={14} strokeWidth={3} /> Received {date(submittedAt)}, {time(submittedAt)}
+      <div className="ob-finish-in">
+        <section className="ob-finish-hero">
+          {justSubmitted && <Confetti />}
+          <span className="ob-seal">
+            <PartyPopper size={34} />
           </span>
-        )}
-      </section>
+          <h1>{finish.headline}</h1>
+          <p>{finish.message}</p>
+          {submittedAt && (
+            <span className="ob-chip gold">
+              <Check size={14} strokeWidth={3} /> Received {date(submittedAt)}, {time(submittedAt)}
+            </span>
+          )}
+          {day && (
+            <button type="button" className="ob-to-day" onClick={() => slideTo(plan.current, root)}>
+              <CalendarClock size={19} aria-hidden="true" /> See your joining day{" "}
+              <span className="ob-nudge" aria-hidden="true">
+                <ArrowDown size={17} />
+              </span>
+            </button>
+          )}
+        </section>
 
-      <div className="ob-finish-grid">
         {finish.bring.length > 0 && (
           <section className="ob-card ob-bring">
             <header>
@@ -69,7 +69,8 @@ export default function FinishPage({ finish, submittedAt, justSubmitted, message
           </section>
         )}
 
-        <button type="button" className="ob-explore" onClick={onOpenCompany} disabled={opening}>
+        {/* Busy rather than disabled, so that closing the brief gives the focus back to this card. */}
+        <button type="button" className="ob-explore" onClick={onOpenCompany} aria-busy={opening}>
           <span className="ob-explore-art" aria-hidden="true">
             <i />
             <i />
@@ -85,8 +86,16 @@ export default function FinishPage({ finish, submittedAt, justSubmitted, message
           </em>
           {companyError && <small role="alert">{companyError}</small>}
         </button>
+      </div>
 
-        <section className="ob-card ob-questions">
+      {day && (
+        <div className="ob-finish-day" ref={plan} tabIndex={-1}>
+          <JoiningDay day={day} root={root} />
+        </div>
+      )}
+
+      <div className="ob-finish-in">
+        <section className="ob-card ob-questions" ref={questions} tabIndex={-1}>
           <header>
             <span className="ob-card-icon">
               <MessageCircleQuestion size={20} />

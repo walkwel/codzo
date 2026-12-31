@@ -1,4 +1,4 @@
-// Edits to the form, emails, ending page, company brief and options, before they are saved.
+// Edits to the form, emails, ending page, company brief, joining day and options, before they are saved.
 // They live outside the page, so moving to another part of the admin site and back (or being
 // signed out and in again) never loses work; closing the browser tab with unsaved edits asks first.
 import { useSyncExternalStore } from "react";

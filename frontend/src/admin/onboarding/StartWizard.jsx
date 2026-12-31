@@ -4,9 +4,12 @@ import { AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, ClipboardPaste, Mai
 import { api } from "../../api";
 import { emailProblem, phoneProblem } from "../../candidateForm";
 import { Badge, Button, Loading, MiniAvatar } from "../../ui";
+import { longDate } from "../../onboarding/day";
 import { SearchBox, plural, useData } from "../common";
+import { useDraft } from "./drafts";
 import EmailPreview from "./EmailPreview";
 import { Confirm, Entry, FullScreen, Problem, STATUS, Stepper, Switch, Tick } from "./parts";
+import { joiningDate } from "./preview";
 
 const EMAILS = /[^\s,;<>()"']+@[^\s,;<>()"']+/g;
 const nameProblem = (name) => (name.trim().length < 2 ? "Enter the person's full name." : "");
@@ -14,7 +17,9 @@ const problemsOf = (p) => ({ name: nameProblem(p.name), email: emailProblem(p.em
 const ok = (p) => !Object.values(problemsOf(p)).some(Boolean);
 const DECISIONS = { shortlisted: "green", rejected: "rose" };
 
-export default function StartWizard({ data, onClose, onDone, onEditEmail }) {
+export default function StartWizard({ data, today, onClose, onDone, onEditEmail, onEditDay }) {
+  // Everyone is shown the same joining day, so a new group is the moment to check its date.
+  const joining = joiningDate(useDraft("day").saved);
   const { data: assessments, error: listError } = useData("/admin/assessments");
   const [step, setStep] = useState("choose"), // choose | send | done
     [assessment, setAssessment] = useState(null), // null until the list arrives; "" is every assessment
@@ -363,6 +368,26 @@ export default function StartWizard({ data, onClose, onDone, onEditEmail }) {
             <p className="oa-note">
               They'll fill in {plural(data.form.sections, "section")} with {plural(data.form.fields, "question")}, including {plural(data.form.documents, "document")}. Each link works only with that person's own email, phone and a code.
             </p>
+            {joining && joining < today && (
+              <div className="oa-banner amber" role="status">
+                <AlertTriangle size={18} />
+                <div>
+                  <b>The joining day has passed</b>
+                  <p>Their page will still say {longDate(joining)}.</p>
+                </div>
+                <Button variant="secondary" onClick={onEditDay}>
+                  Change the date
+                </Button>
+              </div>
+            )}
+            {joining && joining >= today && (
+              <p className="oa-note">
+                Once their form is in, they see the plan of their joining day, {longDate(joining)}.{" "}
+                <button type="button" className="ob-link" onClick={onEditDay}>
+                  Change it
+                </button>
+              </p>
+            )}
             {error && <Problem>{error}</Problem>}
             <footer>
               <Button variant="ghost" icon={ArrowLeft} onClick={() => setStep("choose")}>

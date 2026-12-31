@@ -10,6 +10,7 @@ import json
 import re
 import time
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -450,8 +451,12 @@ def test_the_form_starts_with_what_is_known_and_saves_as_they_go(hr):
     assert view["answers"]["father_name"] == "Raj Verma" and view["answers"]["personal_email"] == person.email  # locked
     assert view["answers"]["internship_role"] == "" and "nonsense" not in view["answers"]  # a cleared default stays cleared
     assert len(view["answers"]["skills"]) == 2 and view["answers"]["doc_noc"] == {"na": True}
+    # Sent again because the reply got lost on its way, it is the same save and nothing changes.
+    assert call(client, "PUT", ME + "/answers", json={"answers": answers, "revision": 0, "form_version": 0})["revision"] == 1
     # The older tab can't overwrite the newer one.
-    assert "another tab" in call(client, "PUT", ME + "/answers", 409, json={"answers": answers, "revision": 0, "form_version": 0})["detail"]
+    older = {**answers, "father_name": "Someone Else"}
+    assert "another tab" in call(client, "PUT", ME + "/answers", 409, json={"answers": older, "revision": 0, "form_version": 0})["detail"]
+    assert call(client, "GET", ME + "/me")["answers"]["father_name"] == "Raj Verma"
     del answers["doc_noc"]
     call(client, "PUT", ME + "/answers", json={"answers": answers, "revision": 1, "form_version": 0})
     assert "doc_noc" not in call(client, "GET", ME + "/me")["answers"]
@@ -721,6 +726,84 @@ def test_the_company_brief_opens_after_submitting(hr):
         value["blocks"][0]["hidden"] = True
     save_part(hr, "company", hide)
     assert "stats" not in [b["kind"] for b in call(client, "GET", ME + "/company")["blocks"]]
+
+
+def test_the_brief_links_to_the_website(hr):
+    client = complete(hr, start(hr))
+    brief = call(client, "GET", ME + "/company")
+    assert (brief["site"], brief["site_label"]) == ("https://walkweltech.com", "Visit walkweltech.com")
+
+    def saved(site, label=""):
+        value = save_part(hr, "company", lambda v: v.update(site=site, site_label=label))["value"]
+        return value["site"], value["site_label"]
+    assert saved("walkweltech.com/careers", "See our openings") == ("https://walkweltech.com/careers", "See our openings")
+    assert saved("https://www.Walkweltech.com:443/a?b=c#d") == ("https://www.Walkweltech.com:443/a?b=c#d", "Visit walkweltech.com")
+    # Candidates click on it, so it is an ordinary web page or it isn't saved.
+    for bad in ("javascript:alert(1)", "javascript://walkweltech.com/%0aalert(1)", "data:text/html,hi", "mailto:hr@walkweltech.com", "ftp://walkweltech.com",
+                "https://walkweltech.com@evil.example", "https://walkweltech", "https://walk weltech.com", 'https://walkweltech.com/"onclick="x', "//walkweltech.com"):
+        assert "site" in save_part(hr, "company", lambda v: v.update(site=bad), 422)["detail"]["fields"], bad
+    assert saved("", "Visit us") == ("", "Visit us")  # no address, no link
+    assert call(client, "GET", ME + "/company")["site"] == ""
+    # A brief saved before the link existed gets it, with everything else as HR left it.
+    with hr.db.sessions.begin() as db:
+        row = db.get(OnboardingConfig, "company")
+        row.value = {k: v for k, v in {**row.value, "headline": "Hello"}.items() if not k.startswith("site")}
+    brief = call(client, "GET", ME + "/company")
+    assert (brief["headline"], brief["site"]) == ("Hello", "https://walkweltech.com")
+    # An admin page opened before the link existed saves a brief without one: that's no wish to remove it.
+    save_part(hr, "company", lambda v: {k: x for k, x in {**v, "headline": "Hi"}.items() if not k.startswith("site")})
+    brief = call(client, "GET", ME + "/company")
+    assert (brief["headline"], brief["site"], brief["site_label"]) == ("Hi", "https://walkweltech.com", "Visit walkweltech.com")
+
+
+def test_the_ending_page_shows_the_joining_day(hr):
+    person = start(hr)
+    client = complete(hr, person)
+    assert "hour by hour" in emails(hr, kind="onboarding_note", to_address=person.email)[0].text_body
+    day = call(client, "GET", ME + "/me")["day"]
+    # Walkwel's own induction-day itinerary, in order.
+    assert [(s["start"], s["end"], s["title"], len(s["items"])) for s in day["stops"]] == [
+        ("09:30", "11:30", "Arrival and registration", 4), ("11:30", "12:30", "Induction session", 2),
+        ("12:30", "14:30", "Formalities, office tour and lunch", 3), ("14:30", "17:00", "Meet your mentors and managers", 3),
+        ("17:00", "18:30", "Leadership interaction", 2), ("18:30", "", "Day closure with HR", 1)]
+    assert [f["title"] for f in day["facts"]] == ["Please bring", "Dress code", "Venue"] and day["closing"] == "See you soon, Asha!"
+    assert day["starts_at"] == datetime(2027, 1, 18, 4, 0, tzinfo=timezone.utc).timestamp()  # 9:30 am in India, wherever the server is
+
+    def change(value):
+        value.update(date="", closing="Bye {name}", stops=[
+            {"id": "late", "start": "14:00", "end": "", "icon": "no-such-icon", "title": "Tea", "items": [{"title": " Cake ", "text": ""}, {"title": "", "text": ""}]},
+            {"id": "early", "start": "10:15", "end": "14:00", "icon": "key", "title": "Keys", "text": "Two\nlines"},
+            {"id": "secret", "start": "10:15", "end": "", "icon": "key", "title": "Not decided yet", "hidden": True}])
+    save_part(hr, "day", change)
+    day = call(client, "GET", ME + "/me")["day"]
+    assert [s["id"] for s in day["stops"]] == ["early", "late"] and day["starts_at"] is None and day["closing"] == "Bye Asha Verma"
+    assert day["stops"][1]["icon"] == "star" and day["stops"][1]["items"] == [{"icon": "star", "title": "Cake", "text": ""}]
+    assert [s["id"] for s in call(hr.admin, "GET", HR + "/config")["day"]["value"]["stops"]] == ["early", "secret", "late"]
+
+    save_part(hr, "day", lambda v: v.update(show=False))
+    assert call(client, "GET", ME + "/me")["day"] is None
+    complete(hr, start(hr, "Ravi Kumar", "ravi@example.edu", "9876501234"))
+    assert "hour by hour" not in emails(hr, kind="onboarding_note", to_address="ravi@example.edu")[0].text_body
+
+
+def test_the_joining_day_is_checked(hr):
+    def stop(**changes):
+        return lambda v: v["stops"][1].update(changes)
+    for change, field in ((stop(start=""), "stop.induction.start"), (stop(start="25:00"), "stop.induction.start"), (stop(start="9:30"), "stop.induction.start"),
+                          (stop(start="09:30"), "stop.induction.start"), (stop(end="11:30"), "stop.induction.end"), (stop(end="noon"), "stop.induction.end"),
+                          (stop(title=" "), "stop.induction.title"), (stop(items=[{"title": "", "text": "Where?"}]), "stop.induction.items"),
+                          (stop(id="arrival"), "stops"), (stop(id="../x"), "stops"), (lambda v: v.update(stops=[]), "stops"),
+                          (lambda v: v.update(stops=v["stops"] * 3), "stops"), (lambda v: [s.update(hidden=True) for s in v["stops"]] and None, "stops"),
+                          (lambda v: v.update(date="18/01/2027"), "date"), (lambda v: v.update(date="2027-02-30"), "date"),
+                          (lambda v: v.update(date="0027-01-18"), "date"),
+                          (lambda v: v.update(headline=""), "headline"), (lambda v: v.update(closing="Bye {nickname}"), "closing"),
+                          (lambda v: v["facts"].append({"title": "", "text": "A pen"}), "facts")):
+        assert field in save_part(hr, "day", change, 422)["detail"]["fields"], field
+    assert save_part(hr, "day", stop(icon=["star"]))["value"]["stops"][1]["icon"] == "star"  # nothing odd is kept
+    save_part(hr, "day", lambda v: v.update(show=False, stops=[]))  # switched off, it may be empty
+    call(hr.admin, "PUT", HR + "/config/day", 409, json={"version": 0, "value": content.default("day")})
+    with hr.db.sessions() as db:
+        assert {row.subject_id for row in db.scalars(select(Audit).where(Audit.action == "onboarding.config"))} == {"day"}
 
 
 # ---------------------------------------------------------------- customising

@@ -68,7 +68,7 @@ export async function readCode(request, email, seen = 0) {
 // Every part HR can change, back to what Walkwel started with.
 export async function resetOnboarding(request) {
   const config = await ok(api(request, 'GET', '/admin/onboarding/config'));
-  for (const key of ['form', 'email', 'finish', 'company', 'options'])
+  for (const key of ['form', 'email', 'finish', 'company', 'day', 'options'])
     if (JSON.stringify(config[key].value) !== JSON.stringify(config[key].default))
       await ok(api(request, 'PUT', `/admin/onboarding/config/${key}`, { version: config[key].version, value: config[key].default }));
   return ok(api(request, 'GET', '/admin/onboarding/config'));

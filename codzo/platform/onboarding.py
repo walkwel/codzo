@@ -1,5 +1,5 @@
 """Onboarding as a candidate sees it: open the link, prove who they are, fill in the form,
-submit, then the ending page with the company brief and questions for HR.
+submit, then the ending page: the company brief, the joining day and questions for HR.
 
 Who gets in: the link holds a random token that belongs to one person. The email and phone
 number typed on the page must match that person, then a 6-digit code goes to that email
@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+from datetime import datetime
 from typing import Any
 from urllib.parse import unquote
 
@@ -30,7 +31,7 @@ from . import onboarding_form as forms
 from . import onboarding_mail as mails
 from .database import (OnboardingEvent, OnboardingFile, OnboardingMessage, OnboardingPerson, OnboardingSession, OutboundEmail, now)
 from .invite_csv import normal_email
-from .mail import CODE_KIND, CODE_LIFE, format_time
+from .mail import CODE_KIND, CODE_LIFE, _zone, format_time
 from .router import StrictModel
 from .secret_box import SecretUnreadable, keyed_hash, seal, unseal
 from .security import client_ip, throttle
@@ -410,10 +411,20 @@ def _unreadable() -> HTTPException:
     return HTTPException(503, "Your saved answers can't be opened right now. Please contact the HR team; nothing has been deleted.")
 
 
-def _finish_view(db, person: OnboardingPerson, options: dict) -> dict:
-    finish, _ = content.read(db, "finish")
+def _filled(part: dict, person: OnboardingPerson, options: dict) -> dict:
     values = mails.person_values(person.name, person.email, "", None, options)
-    return {key: mails.fill(value, values) if isinstance(value, str) else value for key, value in finish.items()}
+    return {key: mails.fill(value, values) if isinstance(value, str) else value for key, value in part.items()}
+
+
+def _day_view(db, person: OnboardingPerson, options: dict) -> dict | None:
+    """The joining day as this person sees it; None while HR keeps it switched off."""
+    day, _ = content.read(db, "day")
+    stops = [stop for stop in day["stops"] if not stop.get("hidden")]
+    if not day["show"] or not stops:
+        return None
+    # The exact moment it starts, so a countdown is right on a phone set to any time zone.
+    starts_at = datetime.fromisoformat(f"{day['date']}T{stops[0]['start']}").replace(tzinfo=_zone()).timestamp() if day["date"] else None
+    return {**_filled(day, person, options), "stops": stops, "starts_at": starts_at}
 
 
 @router.get("/me")
@@ -425,7 +436,8 @@ def me(request: Request, person_id=Depends(require_person)):
         view = {"person": person_info(person), "first_name": mails.first_name(person.name), "status": person.status,
                 "contact": _contact(options), "messages": messages_view(db, person.id), "submitted_at": person.submitted_at}
         if person.status in FINISHED:
-            return {**view, "state": "finished", "finish": _finish_view(db, person, options)}
+            finish, _ = content.read(db, "finish")
+            return {**view, "state": "finished", "finish": _filled(finish, person, options), "day": _day_view(db, person, options)}
         form, version = current_form(db)
         try:
             saved = load_answers(person)
@@ -445,8 +457,6 @@ def save_draft(request: Request, body: AnswersBody, person_id=Depends(require_pe
         _begin(request, db)
         person = _person(db, person_id, lock=True)
         _editable(person)
-        if body.revision != (person.revision or 0):
-            raise HTTPException(409, "This form was changed in another tab or on another device. Load the latest version to carry on.")
         form, version = current_form(db)
         try:
             previous = load_answers(person)
@@ -455,7 +465,10 @@ def save_draft(request: Request, body: AnswersBody, person_id=Depends(require_pe
         # Answers to fields HR has hidden meanwhile are kept, in case the field comes back.
         answers = {**previous, **forms.draft_answers(form, body.answers, person_info(person))}
         answers = {k: v for k, v in answers.items() if k not in _file_fields(form) or k in body.answers}
-        save_answers(person, answers)
+        if body.revision == (person.revision or 0):
+            save_answers(person, answers)
+        elif answers != previous:  # the same answers are no conflict: that save is here, and only our reply to it got lost
+            raise HTTPException(409, "This form was changed in another tab or on another device. Load the latest version to carry on.")
         person.progress = forms.progress(form, forms.current_answers(form, answers, person_info(person)), counts(person_files(db, person.id)))
         timestamp = now()
         if person.status == "invited":
@@ -506,7 +519,7 @@ def submit(request: Request, body: AnswersBody, person_id=Depends(require_person
         mails.cancel_queued(db, person.id, mails.LINK_KIND)  # a reminder still waiting has nothing left to remind about
         if person.email_status == "queued":
             person.email_status = "sent" if person.emails_sent else "not_sent"
-        mails.queue_received(db, person, email)
+        mails.queue_received(db, person, email, day=_day_view(db, person, options) is not None)
         mails.queue_alert(db, person, email, options)
         paths = [row.path for row in leftovers]
     files.remove(paths)

@@ -1,8 +1,9 @@
 // Onboarding, for the HR team: people, questions, and everything candidates see.
 import React, { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Building2, ClipboardList, Flag, Mail, MessageCircleQuestion, ShieldAlert, SlidersHorizontal, UserPlus, UsersRound } from "lucide-react";
-import { Button, Loading, PageHeading } from "../../ui";
+import { AlertTriangle, Building2, CalendarClock, ClipboardList, Flag, Mail, MessageCircleQuestion, RefreshCw, ShieldAlert, SlidersHorizontal, UserPlus, UsersRound } from "lucide-react";
+import { Button, Empty, Loading, PageHeading } from "../../ui";
 import { LoadEmpty, plural, useData } from "../common";
+import DayEditor from "./DayEditor";
 import { claimDrafts, seedDraft, useDraft } from "./drafts";
 import EmailEditor from "./EmailEditor";
 import FormBuilder, { FormOverview } from "./FormBuilder";
@@ -21,13 +22,15 @@ const TABS = [
   ["email", "Emails", Mail],
   ["finish", "Ending page", Flag],
   ["company", "Company brief", Building2],
+  ["day", "Joining day", CalendarClock],
   ["options", "Options", SlidersHorizontal],
 ];
-const PARTS = ["form", "email", "finish", "company", "options"];
+const PARTS = ["form", "email", "finish", "company", "day", "options"];
 const SAVED = {
   email: "Emails saved. The next ones you send will use them.",
   finish: "Ending page saved. Candidates see it now.",
   company: "Company brief saved. Candidates see it now.",
+  day: "Joining day saved. Candidates see the change now.",
   options: "Options saved.",
 };
 
@@ -38,7 +41,6 @@ export default function Onboarding({ who, navigate, onChanged }) {
     [person, setPerson] = useState(""),
     [starting, setStarting] = useState(false),
     [builder, setBuilder] = useState(null),
-    [fullBrief, setFullBrief] = useState(false),
     [toast, setToast] = useState(null),
     [changes, setChanges] = useState(0);
   const { data } = overview;
@@ -50,9 +52,11 @@ export default function Onboarding({ who, navigate, onChanged }) {
     if (on) bar.scrollTo({ left: on.offsetLeft - (bar.clientWidth - on.offsetWidth) / 2, behavior: "smooth" });
   }, [tab]);
   claimDrafts(who);
+  // While an update goes live, this page can be ahead of the server for a moment and know a part the server doesn't.
+  const ahead = Boolean(config.data) && PARTS.some((key) => !config.data[key]);
   useEffect(() => {
-    if (config.data) for (const key of PARTS) seedDraft(key, config.data[key]);
-  }, [config.data]);
+    if (config.data && !ahead) for (const key of PARTS) seedDraft(key, config.data[key]);
+  }, [config.data, ahead]);
   const drafts = Object.fromEntries(PARTS.map((key) => [key, useDraft(key)])); // eslint-disable-line react-hooks/rules-of-hooks
   const ready = PARTS.every((key) => drafts[key]);
   const refresh = () => {
@@ -72,18 +76,26 @@ export default function Onboarding({ who, navigate, onChanged }) {
     setToast({ text: key === "form" ? `Form saved.${filling ? ` ${plural(filling, "person", "people")} filling it in now will see the new version; their answers are kept.` : " New candidates will see it."}` : SAVED[key] });
   };
 
-  if (overview.loading || (config.loading && !ready)) return <Loading label="Opening onboarding…" />;
-  if (!data || !ready)
+  const reload = () => {
+    overview.reload();
+    config.reload();
+  };
+  if (ahead)
     return (
-      <LoadEmpty
-        icon={UsersRound}
-        error={overview.error || config.error || "Not loaded"}
-        reload={() => {
-          overview.reload();
-          config.reload();
-        }}
-      />
+      <Empty
+        icon={RefreshCw}
+        title="Onboarding is being updated"
+        action={
+          <Button variant="secondary" icon={RefreshCw} onClick={reload}>
+            Try again
+          </Button>
+        }
+      >
+        The server hasn't switched to the new version yet. Try again in a minute. If this stays, ask whoever runs the server to restart it.
+      </Empty>
     );
+  if (overview.loading || (!ready && !config.error)) return <Loading label="Opening onboarding…" />;
+  if (!data || !ready) return <LoadEmpty icon={UsersRound} error={overview.error || config.error || "Not loaded"} reload={reload} />;
   const waiting = data.people.filter((p) => p.question_status === "open").length;
   const options = drafts.options.saved;
   return (
@@ -138,17 +150,9 @@ export default function Onboarding({ who, navigate, onChanged }) {
           {tab === "questions" && <Questions changes={changes} onOpen={setPerson} onChanged={refresh} onToast={setToast} />}
           {tab === "form" && <FormOverview onOpen={setBuilder} />}
           {tab === "email" && <EmailEditor mail={data.mail} placeholders={config.data?.placeholders || {}} onSaved={saved("email")} onSettings={() => navigate("email")} />}
-          {tab === "finish" && (
-            <FinishEditor
-              options={options}
-              onSaved={saved("finish")}
-              onOpenCompany={() => {
-                setTab("company");
-                setFullBrief(true);
-              }}
-            />
-          )}
-          {tab === "company" && <CompanyEditor onSaved={saved("company")} full={fullBrief} setFull={setFullBrief} />}
+          {tab === "finish" && <FinishEditor options={options} onSaved={saved("finish")} />}
+          {tab === "company" && <CompanyEditor onSaved={saved("company")} />}
+          {tab === "day" && <DayEditor options={options} today={config.data?.today || ""} onSaved={saved("day")} />}
           {tab === "options" && <Options onSaved={saved("options")} />}
         </div>
       </div>
@@ -158,6 +162,7 @@ export default function Onboarding({ who, navigate, onChanged }) {
       {starting && (
         <StartWizard
           data={data}
+          today={config.data?.today || ""}
           onClose={() => setStarting(false)}
           onDone={() => {
             setTab("people");
@@ -166,6 +171,10 @@ export default function Onboarding({ who, navigate, onChanged }) {
           onEditEmail={() => {
             setStarting(false);
             setTab("email");
+          }}
+          onEditDay={() => {
+            setStarting(false);
+            setTab("day");
           }}
         />
       )}

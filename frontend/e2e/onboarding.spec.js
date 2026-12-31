@@ -217,8 +217,37 @@ test('HR changes the form, the emails, the ending page, the company brief and th
   await captureSurface(page, testInfo, 'onboarding-ending-page-editor');
   await save(page, 'Ending page saved.');
 
+  // The whole page in full screen, on a computer and on a phone; the company brief opens over it.
+  await page.getByRole('button', { name: 'Full screen, as candidates see it' }).click();
+  const whole = page.getByRole('dialog', { name: 'The ending page, as candidates see it' });
+  await expect(whole.getByRole('heading', { name: 'See you soon, Asha!' }).first()).toBeInViewport();
+  const columns = () => whole.locator('.ob-bring ul').evaluate((list) => getComputedStyle(list).gridTemplateColumns.split(' ').length);
+  expect(await columns()).toBe(3);
+  await whole.getByRole('radio', { name: 'Phone' }).click();
+  expect(await columns()).toBe(1);
+  await captureSurface(page, testInfo, 'onboarding-ending-page-full', [1440, 390]);
+  await whole.getByRole('button', { name: /^Get to know Walkwel/ }).click();
+  const brief = page.getByRole('dialog', { name: 'About Walkwel' });
+  await expect(brief).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(brief).toHaveCount(0);
+  await expect(whole).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(whole).toHaveCount(0);
+
   await page.locator('.oa-nav').getByRole('button', { name: 'Company brief' }).click();
   await page.getByLabel('Headline').fill('Welcome to the studio.');
+  // The way to the website: only a web page will do, and "https://" can be left out.
+  const site = page.locator('.oa-live .cb-site').first();
+  await expect(site).toHaveAttribute('href', 'https://walkweltech.com');
+  await page.getByLabel('Web address').fill('mailto:hr@walkweltech.com');
+  await expect(site).toHaveCount(0);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.locator('.oa-entry.bad', { hasText: 'Web address' })).toBeVisible();
+  await page.getByLabel('Web address').fill('walkweltech.com/careers');
+  await page.getByLabel('Words on the link').fill('See our open roles');
+  await expect(site).toHaveText('See our open roles');
+  await expect(site).toHaveAttribute('href', 'https://walkweltech.com/careers');
   await page.getByRole('button', { name: 'Hide Walkwel in numbers' }).click();
   await page.getByRole('button', { name: 'Add a part' }).click();
   await page.getByRole('button', { name: /^Photo/ }).click();
@@ -227,6 +256,7 @@ test('HR changes the form, the emails, the ending page, the company brief and th
   await expect(page.locator('.oa-photo img')).toBeVisible();
   await captureSurface(page, testInfo, 'onboarding-company-editor');
   await save(page, 'Company brief saved.');
+  await expect(page.getByLabel('Web address')).toHaveValue('https://walkweltech.com/careers');
 
   await page.locator('.oa-nav').getByRole('button', { name: 'Options' }).click();
   await page.getByLabel('Phone').fill('0172 500 1234');
@@ -263,6 +293,202 @@ test('HR changes the form, the emails, the ending page, the company brief and th
   await resume.locator('input[type=file]').setInputFiles(aPdf('resume.pdf'));
   await expect(resume.locator('.ob-file:not(.busy):not(.failed)', { hasText: 'resume.pdf' })).toBeVisible();
   await context.close();
+  await page.close();
+  expect(ours(errors, /status of 4(09|22)/)).toEqual([]);
+});
+
+test('HR plans the joining day; a joiner finds it on the ending page and walks through it, with the company brief apart', async ({ browser, baseURL }, testInfo) => {
+  test.setTimeout(180_000);
+  const errors = [];
+  const soon = new Date(Date.now() + 20 * 86_400_000);
+  const iso = [soon.getFullYear(), String(soon.getMonth() + 1).padStart(2, '0'), String(soon.getDate()).padStart(2, '0')].join('-');
+  const named = (part, width) => soon.toLocaleDateString('en-GB', { [part]: width });
+
+  const page = await admin.newPage();
+  watchErrors(page, errors, 'hr: ');
+
+  // While an update goes live, the page can be ahead of the server for a moment: it says so and waits.
+  await page.route('**/admin/onboarding/config', async (route) => {
+    const response = await route.fetch();
+    const { day, ...older } = await response.json();
+    await route.fulfill({ response, json: older });
+  });
+  await page.goto('/admin');
+  await page.locator('.sidebar').getByRole('button', { name: /^Onboarding/ }).click();
+  await expect(page.getByRole('heading', { name: 'Onboarding is being updated' })).toBeVisible();
+  await captureSurface(page, testInfo, 'onboarding-older-server');
+  await page.unroute('**/admin/onboarding/config');
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.locator('.oa-nav').getByRole('button', { name: 'Joining day' }).click();
+
+  const stops = page.locator('.oa-stops > li');
+  const preview = page.locator('.oa-live');
+  await expect(stops).toHaveCount(6);
+  await expect(preview.getByRole('heading', { name: 'Hello, Day One!' })).toBeVisible();
+  await page.getByLabel('Joining day', { exact: true }).fill(iso);
+  await page.getByLabel('Headline').fill('Welcome aboard, {first_name}!');
+  await expect(preview).toContainText('Welcome aboard, Asha!');
+
+  // A new stop needs a name and an end after its start; the editor says so where it is.
+  await page.getByRole('button', { name: 'Add a stop' }).click();
+  const added = stops.last();
+  await expect(added.getByLabel('Starts')).toHaveValue('19:30'); // an hour after the last one starts
+  await added.getByLabel('Starts').fill('16:15');
+  await added.getByLabel('Ends').fill('16:00');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(added.locator('.oa-entry.bad')).toHaveCount(2);
+  await added.getByLabel('Ends').fill('17:00');
+  await added.getByLabel('Title', { exact: true }).fill('Chai with your batch');
+  await expect(added.locator('.oa-entry.bad')).toHaveCount(0);
+  await added.getByRole('button', { name: 'Icon of this stop' }).click();
+  await added.getByRole('radio', { name: 'coffee' }).click();
+  await added.getByRole('button', { name: 'Add an activity' }).click();
+  await added.getByLabel('Activity 1', { exact: true }).fill('Office terrace');
+  await added.getByLabel('About activity 1').fill('Samosas are on us');
+
+  // The stop before runs into it: allowed, but pointed out.
+  const mentors = stops.filter({ hasText: 'Meet your mentors and managers' });
+  await mentors.getByRole('button', { expanded: false }).first().click();
+  await expect(mentors).toContainText('This ends after “Chai with your batch” starts, at 4:15 pm.');
+  await mentors.getByLabel('Ends').fill('16:15');
+  await expect(mentors).not.toContainText('This ends after');
+  await page.getByRole('button', { name: 'Hide Induction session' }).click();
+  const order = ['Arrival and registration', 'Formalities, office tour and lunch', 'Meet your mentors and managers', 'Chai with your batch', 'Leadership interaction', 'Day closure with HR'];
+  await expect(preview.locator('.jd-stop h3')).toHaveText(order); // by the clock, without the hidden one
+  await captureSurface(page, testInfo, 'onboarding-joining-day-editor');
+  await save(page, 'Joining day saved.');
+  // Full screen opens at the day, as it stands on the ending page.
+  await page.getByRole('button', { name: 'Full screen, as candidates see it' }).click();
+  const full = page.getByRole('dialog', { name: 'The ending page, as candidates see it' });
+  await expect(full.getByRole('heading', { name: 'Welcome aboard, Asha!' })).toBeInViewport();
+  await full.getByRole('button', { name: 'Walk through the day' }).click();
+  await expect(full.locator('.jd-spots [aria-current="step"]')).toHaveAccessibleName('9:30 am, Arrival and registration');
+  await page.keyboard.press('Escape');
+  await expect(full).toHaveCount(0);
+
+  // One question is enough here: the form has its own test.
+  const { form } = await ok(api(admin.request, 'GET', '/admin/onboarding/config'));
+  const about = { id: 'about', title: 'About you', description: '', icon: 'user', fields: [{ id: 'full_name', type: 'text', label: 'Full name', required: true, prefill: 'name' }] };
+  await ok(api(admin.request, 'PUT', '/admin/onboarding/config/form', { version: form.version, value: { ...form.value, sections: [about] } }));
+  const simran = student('Simran Bedi');
+  const { path } = await addPerson(admin.request, simran.name, simran.email);
+  const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 1000 } });
+  const mine = await context.newPage();
+  watchErrors(mine, errors, 'candidate: ');
+  await verify(mine, admin.request, { path, email: simran.email });
+  await mine.getByRole('button', { name: "Let's begin" }).click();
+  await step(mine, 'Review').click();
+  await mine.getByRole('button', { name: 'Submit my form' }).click();
+  await expect(mine.getByRole('heading', { name: "You're all set, Simran!" })).toBeVisible();
+
+  // Their page, top to bottom: what to bring, the way to the company brief, the day, questions.
+  // The day is there without a click; the brief isn't.
+  expect(await mine.locator('.ob-finish').evaluate((x) => [...x.querySelectorAll('.ob-finish-hero, .ob-bring, .ob-explore, .jd, .ob-questions')].map((part) => part.className.split(' ').at(-1)))).toEqual(['ob-finish-hero', 'ob-bring', 'ob-explore', 'jd', 'ob-questions']);
+  const jd = mine.getByRole('region', { name: 'Your joining day' });
+  await expect(jd.locator('.jd-stop h3')).toHaveText(order);
+  await expect(mine.locator('.cb')).toHaveCount(0);
+
+  // The brief is a view of its own, with the way to Walkwel's website, which isn't told where from.
+  const card = mine.getByRole('button', { name: /^Get to know Walkwel/ });
+  await card.click();
+  const brief = mine.getByRole('dialog', { name: 'About Walkwel' });
+  await expect(brief.getByRole('heading', { name: 'Build what matters. Grow where you belong.' })).toBeInViewport();
+  await expect(brief.locator('.jd')).toHaveCount(0);
+  const links = brief.getByRole('link', { name: 'Visit walkweltech.com' });
+  await expect(links).toHaveCount(2); // at the top and at the end
+  await expect(brief.locator('a')).toHaveCount(2);
+  for (const link of await links.all()) {
+    await expect(link).toHaveAttribute('href', 'https://walkweltech.com');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  }
+  let asked;
+  await context.route('https://walkweltech.com/**', (route) => {
+    asked = route.request().headers();
+    return route.fulfill({ contentType: 'text/html', body: '<title>Walkwel</title>' });
+  });
+  const [site] = await Promise.all([context.waitForEvent('page'), links.first().click()]);
+  await expect(site).toHaveTitle('Walkwel');
+  expect(asked.referer).toBeUndefined();
+  await site.close();
+  await mine.keyboard.press('Escape');
+  await expect(brief).toHaveCount(0);
+  await expect(card).toBeFocused();
+
+  await mine.getByRole('button', { name: 'See your joining day' }).click();
+  await expect(jd.getByRole('heading', { name: 'Welcome aboard, Simran!' })).toBeInViewport();
+  await expect(jd).toContainText(`${named('weekday', 'long')}, ${soon.getDate()} ${named('month', 'long')} ${soon.getFullYear()}`);
+  await expect(jd.getByRole('timer')).toHaveAccessibleName(/^(19|20) days to go$/);
+
+  // From stop to stop: Next, the arrow keys, a tap on a time, and Play, which stops when touched.
+  const now = jd.locator('.jd-spots [aria-current="step"]');
+  await jd.getByRole('button', { name: 'Walk through the day' }).click();
+  await expect(now).toHaveAccessibleName('9:30 am, Arrival and registration');
+  await jd.getByRole('button', { name: 'Next, 12:30 pm Formalities, office tour and lunch' }).click();
+  await expect(now).toHaveAccessibleName('12:30 pm, Formalities, office tour and lunch');
+  await mine.keyboard.press('ArrowRight');
+  await expect(now).toHaveAccessibleName('2:30 pm, Meet your mentors and managers');
+  await jd.getByRole('button', { name: '4:15 pm, Chai with your batch', exact: true }).click();
+  await expect(now).toHaveAccessibleName('4:15 pm, Chai with your batch');
+  await expect(jd.locator('.jd-stop.on')).toContainText('Samosas are on us');
+  await expect(jd).not.toContainText('Induction session');
+  await jd.getByRole('button', { name: 'Play the day' }).click();
+  await expect(now).toHaveAccessibleName('5:00 pm, Leadership interaction', { timeout: 9_000 });
+  await expect(jd.getByRole('button', { name: 'Pause' })).toBeVisible();
+  await mine.mouse.move(900, 500);
+  await mine.mouse.wheel(0, 4);
+  await expect(jd.getByRole('button', { name: 'Play the day' })).toBeVisible();
+  await captureSurface(mine, testInfo, 'onboarding-joining-day');
+
+  // On a phone the dial is a strip right below the page's header, and nothing runs off the side.
+  await mine.setViewportSize({ width: 360, height: 740 });
+  await jd.getByRole('button', { name: '12:30 pm, Formalities, office tour and lunch', exact: true }).click();
+  await expect(now).toHaveAccessibleName('12:30 pm, Formalities, office tour and lunch');
+  await expect.poll(async () => {
+    const [head, strip, stop] = await Promise.all(['.ob-bar-top', '.jd-dial', '.jd-stop.on .jd-card'].map((part) => mine.locator(part).boundingBox()));
+    return Math.abs(strip.y - head.height) < 2 && stop.y >= strip.y + strip.height && stop.y < strip.y + strip.height + 40;
+  }).toBe(true);
+  expect(await mine.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+
+  // The send-off, and then the questions.
+  await jd.getByRole('button', { name: /^That's day one/ }).click();
+  await expect(jd.getByRole('heading', { name: 'See you soon, Simran!' })).toBeInViewport();
+  await expect(jd).toContainText('Smart casuals');
+  await mine.locator('.ob-bar-top').getByRole('button', { name: 'Ask HR' }).click();
+  await expect(mine.getByRole('heading', { name: 'Have a question?' })).toBeInViewport();
+  const question = mine.getByPlaceholder('Type your question…');
+  await question.fill('Is there parking');
+  await question.press('ArrowLeft'); // moves in the words, not through the day
+  await question.pressSequentially('?');
+  await expect(question).toHaveValue('Is there parkin?g');
+
+  // Switched off, the page goes on from the company to the questions.
+  const { day } = await ok(api(admin.request, 'GET', '/admin/onboarding/config'));
+  await ok(api(admin.request, 'PUT', '/admin/onboarding/config/day', { version: day.version, value: { ...day.value, show: false } }));
+  await mine.reload();
+  await expect(card).toBeVisible();
+  await expect(mine.locator('.ob-questions')).toBeVisible();
+  await expect(mine.locator('.jd')).toHaveCount(0);
+  await expect(mine.getByRole('button', { name: 'See your joining day' })).toHaveCount(0);
+  await context.close();
+
+  // A date that has passed is pointed out before the next group is started.
+  await ok(api(admin.request, 'PUT', '/admin/onboarding/config/day', { version: day.version + 1, value: { ...day.value, date: '2026-01-05' } }));
+  await page.reload();
+  await openTab(page, 'People');
+  await page.getByRole('button', { name: 'Start onboarding' }).first().click();
+  const wizard = page.getByRole('dialog', { name: 'Start onboarding' });
+  await wizard.getByRole('button', { name: 'Add by hand' }).click();
+  const byHand = page.getByRole('dialog', { name: 'Add someone by hand' });
+  await byHand.getByLabel('Name').fill('Tara Bose');
+  await byHand.getByLabel('Email').fill('tara.bose@college.example');
+  await byHand.getByLabel('Phone').fill('98765 43210');
+  await byHand.getByRole('button', { name: /^Add/ }).click();
+  await wizard.getByRole('button', { name: 'Continue with 1' }).click();
+  await expect(wizard.locator('.oa-banner')).toContainText('Their page will still say Monday, 5 January 2026.');
+  await captureSurface(page, testInfo, 'onboarding-joining-day-passed', [1440, 390]);
+  await wizard.getByRole('button', { name: 'Change the date' }).click();
+  await expect(page.getByLabel('Joining day', { exact: true })).toHaveValue('2026-01-05');
+  await expect(page.locator('.oa-edit')).toContainText('Monday, 5 January 2026 has passed.');
   await page.close();
   expect(ours(errors, /status of 4(09|22)/)).toEqual([]);
 });
@@ -384,7 +610,7 @@ test('a joiner fills in the whole form, submits, reads the brief and asks; HR an
   await expect(brief).toHaveCount(0);
 
   await mine.getByPlaceholder('Type your question…').fill('Is there parking for two-wheelers?');
-  await mine.getByRole('button', { name: 'Ask HR' }).click();
+  await mine.locator('.ob-questions').getByRole('button', { name: 'Ask HR' }).click();
   await expect(mine.locator('.ob-bubble')).toContainText('Is there parking for two-wheelers?');
 
   // HR sees both, answers, and reads the form.
@@ -397,9 +623,17 @@ test('a joiner fills in the whole form, submits, reads the brief and asks; HR an
   await page.getByRole('button', { name: 'Send reply' }).click();
   await expect(toast(page)).toContainText('Reply sent.');
   await expect.poll(async () => (await inbox(admin.request, neha.email)).some((m) => m.text.includes('in the basement')), { timeout: 20_000 }).toBe(true);
+  // The answer shows at the top of the page, and counts as read once it has been on screen.
+  await mine.setViewportSize({ width: 1440, height: 1000 });
   await mine.reload();
+  const ask = mine.locator('.ob-bar-top').getByRole('button', { name: /^Ask HR/ });
+  await expect(ask).toContainText('1');
+  await expect(mine.getByLabel('1 new reply')).toBeVisible();
   await expect(mine.locator('.ob-chat')).toContainText('Yes, in the basement.');
   await expect(mine.locator('.ob-chat')).not.toContainText(process.env.WALKWEL_E2E_ADMIN_USERNAME); // candidates see "HR", not a login name
+  await ask.click();
+  await expect(mine.locator('.ob-chat').getByText('Yes, in the basement.')).toBeInViewport();
+  await expect(mine.getByLabel('1 new reply')).toHaveCount(0);
 
   await page.locator('.oa-nav').getByRole('button', { name: 'People' }).click();
   await expect(row(page, neha.email)).toContainText('To review');
@@ -472,4 +706,82 @@ test('a joiner fills in the whole form, submits, reads the brief and asks; HR an
   await expect(row(page, neha.email)).toHaveCount(0);
   await page.close();
   expect(ours(errors, /status of 409/)).toEqual([]);
+});
+
+test('a weak connection loses nothing: replies that never reach the page, and a while without any connection', async ({ browser, baseURL }) => {
+  test.setTimeout(120_000);
+  const errors = [];
+  const { form } = await ok(api(admin.request, 'GET', '/admin/onboarding/config'));
+  const about = {
+    id: 'about', title: 'About you', description: '', icon: 'user',
+    fields: [
+      { id: 'full_name', type: 'text', label: 'Full name', required: true, prefill: 'name' },
+      { id: 'city', type: 'text', label: 'City', required: true },
+      { id: 'state', type: 'text', label: 'State', required: true },
+      { id: 'resume', type: 'file', label: 'Resume', required: true, max_files: 1, max_mb: 5, accept: ['pdf'] },
+    ],
+  };
+  await ok(api(admin.request, 'PUT', '/admin/onboarding/config/form', { version: form.version, value: { ...form.value, sections: [about] } }));
+  const meera = student('Meera Iyer');
+  const { path } = await addPerson(admin.request, meera.name, meera.email);
+  const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 1000 } });
+  const mine = await context.newPage();
+  watchErrors(mine, errors, 'candidate: ');
+  await verify(mine, admin.request, { path, email: meera.email });
+  await mine.getByRole('button', { name: "Let's begin" }).click();
+
+  // The server does what it was asked, but its reply is lost on the way, or only the start of it arrives.
+  const lose = (what, { cut = false } = {}) =>
+    mine.route(
+      what,
+      async (route) => {
+        const reply = await route.fetch();
+        expect(reply.ok()).toBe(true);
+        return cut ? route.fulfill({ status: reply.status(), contentType: 'application/json', body: (await reply.text()).slice(0, 9) }) : route.abort('connectionreset');
+      },
+      { times: 1 },
+    );
+  const unreachable = "Couldn't reach the server. Check your connection and try again.";
+  const saving = mine.locator('.ob-save').first();
+  const saved = async (answers) => {
+    await expect(saving).toContainText('All changes saved', { timeout: 15_000 });
+    await expect(mine.locator('.ob-notice')).toHaveCount(0); // and nothing about another tab
+    expect((await ok(api(context.request, 'GET', '/onboarding/me'))).answers).toMatchObject(answers);
+  };
+
+  await lose(/\/onboarding\/answers$/);
+  await mine.getByLabel(/^City/).fill('Mohali');
+  await expect(saving).toContainText('Not saved yet');
+  await mine.getByLabel(/^State/).fill('Punjab'); // typed before the page knows
+  await saved({ city: 'Mohali', state: 'Punjab' });
+
+  await context.setOffline(true);
+  await mine.getByLabel(/^City/).fill('Chandigarh');
+  await expect(saving).toContainText('Not saved yet');
+  await context.setOffline(false);
+  await saved({ city: 'Chandigarh', state: 'Punjab' });
+
+  // A document that did arrive is shown, not asked for again.
+  await lose(/\/onboarding\/files\?/);
+  await mine.locator('input[type=file]').setInputFiles(aPdf('resume.pdf'));
+  await expect(mine.getByRole('button', { name: 'Remove resume.pdf' })).toBeVisible();
+  await expect(mine.locator('.ob-file')).toHaveCount(1);
+  await expect(mine.locator('.ob-file')).toContainText('Uploaded');
+
+  // Submitting again after a lost reply is harmless.
+  await step(mine, 'Review').click();
+  await lose(/\/onboarding\/submit$/);
+  await mine.getByRole('button', { name: 'Submit my form' }).click();
+  await expect(mine.getByText(unreachable)).toBeVisible();
+  await mine.getByRole('button', { name: 'Submit my form' }).click();
+  await expect(mine.getByRole('heading', { name: "You're all set, Meera!" })).toBeVisible();
+
+  await lose(/\/onboarding\/company$/, { cut: true });
+  const card = mine.getByRole('button', { name: /^Get to know Walkwel/ });
+  await card.click();
+  await expect(card.getByRole('alert')).toHaveText(unreachable);
+  await card.click();
+  await expect(mine.getByRole('dialog', { name: 'About Walkwel' })).toBeVisible();
+  await context.close();
+  expect(ours(errors, /ERR_CONNECTION_RESET|ERR_INTERNET_DISCONNECTED/)).toEqual([]);
 });

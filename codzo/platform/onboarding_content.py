@@ -1,10 +1,11 @@
 """The other parts of onboarding HR can change: the emails, the ending page, the company
-brief and the options, each with a ready default (so onboarding works before anyone edits
-anything) and the checks a save goes through.
+brief, the joining day and the options, each with a ready default (so onboarding works before
+anyone edits anything) and the checks a save goes through.
 
 Each part is one OnboardingConfig row holding a small JSON document. ``read`` returns the
 saved value or the default; ``clean`` checks what a browser sent. The default company brief
-uses only what Walkwel's own website says about the company.
+uses only what Walkwel's own website says about the company, and the default joining day is
+Walkwel's own induction-day itinerary.
 """
 from __future__ import annotations
 
@@ -12,8 +13,7 @@ import base64
 import binascii
 import copy
 import re
-
-from sqlalchemy import select
+from datetime import date
 
 from .database import OnboardingConfig
 from .invite_csv import normal_email
@@ -90,6 +90,8 @@ DEFAULT_COMPANY = {
     "headline": "Build what matters. Grow where you belong.",
     "intro": "Walkwel is an AI-first engineering studio. Since 2015, we've shipped 200+ products for ambitious startups and global "
              "enterprises.",
+    "site": "https://walkweltech.com",
+    "site_label": "Visit walkweltech.com",
     "blocks": [
         {"id": "numbers", "kind": "stats", "title": "Walkwel in numbers", "text": "", "items": [
             {"title": "2015", "text": "Founded in North India"}, {"title": "200+", "text": "Products shipped"},
@@ -121,9 +123,46 @@ DEFAULT_COMPANY = {
             {"title": "Grow with purpose", "text": "Upskilling, mentorship and team retreats."},
             {"title": "Real impact", "text": "Work for global clients, from your first projects."}]},
         {"id": "visit", "kind": "text", "title": "Where to find us",
-         "text": "A-45, The Atrium, Quark City, Phase 8B, Industrial Area, Sector 74, Sahibzada Ajit Singh Nagar (Mohali), Punjab 160055\n\n"
-                 "walkweltech.com", "items": []},
+         "text": "A-45, The Atrium, Quark City, Phase 8B, Industrial Area, Sector 74, Sahibzada Ajit Singh Nagar (Mohali), Punjab 160055",
+         "items": []},
     ],
+}
+
+DEFAULT_DAY = {
+    "show": True,
+    "eyebrow": "Your joining day, hour by hour",
+    "headline": "Hello, Day One!",
+    "intro": "Welcome to Walkwel! Your first day is planned from the first handshake to the closing conversation. Here is what lies ahead.",
+    "date": "2027-01-18",
+    "stops": [
+        {"id": "arrival", "start": "09:30", "end": "11:30", "icon": "id-card", "title": "Arrival and registration", "text": "", "items": [
+            {"icon": "door", "title": "Main gate", "text": "Give your name and ours for an access card"},
+            {"icon": "bell", "title": "Reception by HR", "text": "Please wait outside for our HR team"},
+            {"icon": "fingerprint", "title": "Biometric registration", "text": "Your access to the office, at your fingertips"},
+            {"icon": "chair", "title": "Conference room", "text": "Settle in and meet your fellow interns"}]},
+        {"id": "induction", "start": "11:30", "end": "12:30", "icon": "presentation", "title": "Induction session", "text": "", "items": [
+            {"icon": "building", "title": "Company introduction", "text": "Our journey, services, values and culture"},
+            {"icon": "policy", "title": "HR policy for interns", "text": "How we work and what we expect"}]},
+        {"id": "formalities", "start": "12:30", "end": "14:30", "icon": "food", "title": "Formalities, office tour and lunch", "text": "", "items": [
+            {"icon": "bank", "title": "Salary account", "text": "Completion of the account opening process"},
+            {"icon": "map", "title": "Office tour", "text": "Find your way, and your favourite corner"},
+            {"icon": "food", "title": "Welcome lunch", "text": "Our treat, and a chance to make friends"}]},
+        {"id": "mentors", "start": "14:30", "end": "17:00", "icon": "users", "title": "Meet your mentors and managers", "text": "", "items": [
+            {"icon": "compass", "title": "Team Leads", "text": "The people who will guide your daily work"},
+            {"icon": "board", "title": "Project Manager", "text": "How an idea becomes a delivered project"},
+            {"icon": "growth", "title": "Business Development", "text": "How we find, win and grow our clients"}]},
+        {"id": "leadership", "start": "17:00", "end": "18:30", "icon": "idea", "title": "Leadership interaction", "text": "", "items": [
+            {"icon": "telescope", "title": "Leadership team", "text": "The vision that drives Walkwel forward"},
+            {"icon": "chat", "title": "Open conversation", "text": "Bring your questions, ideas and ambitions"}]},
+        {"id": "closure", "start": "18:30", "end": "", "icon": "flag", "title": "Day closure with HR", "text": "", "items": [
+            {"icon": "smile", "title": "Quick catch-up", "text": "Share your highlights before you head home"}]},
+    ],
+    "facts": [
+        {"icon": "laptop", "title": "Please bring", "text": "Laptop, charger, documents"},
+        {"icon": "shirt", "title": "Dress code", "text": "Smart casuals"},
+        {"icon": "map-pin", "title": "Venue", "text": "Walkwel Technology, Mohali"},
+    ],
+    "closing": "See you soon, {first_name}!",
 }
 
 DEFAULT_OPTIONS = {
@@ -140,7 +179,19 @@ BLOCKS_MAX = 30
 ITEMS_MAX = 40
 IMAGE_BYTES_MAX = 400_000
 COMPANY_BYTES_MAX = 3_000_000
+STOPS_MAX = 12       # they share one dial, so they stay few enough to tap
+ACTIVITIES_MAX = 12  # in one stop
+FACTS_MAX = 6
+TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+# A page on the web and nothing else (no script, no sign-in in front of the name): candidates click on it.
+WEB_PAGE = re.compile(r"https?://((?:[\w-]+\.)+[a-z]{2,})(?::[0-9]{1,5})?(?:[/?#][^\s<>\"'\\]*)?", re.IGNORECASE | re.ASCII)
 LINK_DAYS = (1, 90)
+
+# The icons a stop, an activity or a fact of the joining day can have (frontend/src/onboarding/icons.js).
+DAY_ICONS = {"id-card", "door", "bell", "fingerprint", "chair", "presentation", "building", "policy", "bank", "map", "food", "coffee",
+             "users", "compass", "board", "growth", "idea", "telescope", "chat", "flag", "smile", "laptop", "shirt", "map-pin",
+             "backpack", "clock", "calendar", "bus", "car", "key", "wifi", "phone", "camera", "gift", "cake", "music", "game",
+             "trophy", "star", "heart", "sparkles", "rocket", "handshake", "mic", "book", "graduation", "signature", "file"}
 
 
 class ContentProblems(Exception):
@@ -246,11 +297,21 @@ def _image_problem(value: str) -> str:
 
 
 def clean_company(raw: dict) -> dict:
+    if "site" not in raw:  # from an admin page opened before the link existed, which is no wish to remove it
+        raw = {**raw, "site": DEFAULT_COMPANY["site"], "site_label": DEFAULT_COMPANY["site_label"]}
     value = {"eyebrow": tidy(raw.get("eyebrow"), 80), "headline": tidy(raw.get("headline"), 160),
-             "intro": tidy(raw.get("intro"), 1500, lines=True), "blocks": []}
+             "intro": tidy(raw.get("intro"), 1500, lines=True), "site": tidy(raw.get("site"), 300), "site_label": tidy(raw.get("site_label"), 60),
+             "blocks": []}
     problems = {}
     if not value["headline"]:
         problems["headline"] = "Write a headline."
+    if value["site"]:
+        if "://" not in value["site"]:
+            value["site"] = "https://" + value["site"]
+        if match := WEB_PAGE.fullmatch(value["site"]):
+            value["site_label"] = value["site_label"] or f"Visit {match[1].lower().removeprefix('www.')}"
+        else:
+            problems["site"] = "Enter a web address, like https://walkweltech.com, or leave it empty for no link."
     blocks = raw.get("blocks") if isinstance(raw.get("blocks"), list) else []
     if len(blocks) > BLOCKS_MAX:
         problems["blocks"] = f"Keep it to {BLOCKS_MAX} parts."
@@ -282,6 +343,82 @@ def clean_company(raw: dict) -> dict:
         problems["blocks"] = "The photos are too large together. Remove one, or choose smaller ones."
     if problems:
         raise ContentProblems(problems)
+    return value
+
+
+def _day_icon(value) -> str:
+    return value if isinstance(value, str) and value in DAY_ICONS else "star"
+
+
+def _day_items(raw, limit: int) -> list[dict]:
+    items = []
+    for item in (raw if isinstance(raw, list) else [])[:limit]:
+        if isinstance(item, dict):
+            title, text = tidy(item.get("title"), 80), tidy(item.get("text"), 300)
+            if title or text:
+                items.append({"icon": _day_icon(item.get("icon")), "title": title, "text": text})
+    return items
+
+
+def _joining_date(value: str) -> bool:
+    """A real date in a year someone could join: one typed as 18-01-27 arrives with the year 0027."""
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        return False
+    return day.isoformat() == value and 2000 <= day.year < 2100
+
+
+def clean_day(raw: dict) -> dict:
+    """The joining day: a date and its stops in the order of the clock, whatever order they were added in."""
+    value = {"show": raw.get("show") is not False, "eyebrow": tidy(raw.get("eyebrow"), 80), "headline": tidy(raw.get("headline"), 120),
+             "intro": tidy(raw.get("intro"), 1000, lines=True), "date": tidy(raw.get("date"), 10), "stops": [],
+             "facts": _day_items(raw.get("facts"), FACTS_MAX), "closing": tidy(raw.get("closing"), 160)}
+    problems = {}
+    if not value["headline"]:
+        problems["headline"] = "Write a headline."
+    for key in ("eyebrow", "headline", "intro", "closing"):
+        if problem := template_problem(value[key], link=False):
+            problems[key] = problem
+    if value["date"] and not _joining_date(value["date"]):
+        problems["date"] = "Choose a date, with the year in full, or leave it empty."
+    if any(not item["title"] for item in value["facts"]):
+        problems["facts"] = "Give every line a name."
+    stops = raw.get("stops") if isinstance(raw.get("stops"), list) else []
+    if len(stops) > STOPS_MAX:
+        problems["stops"] = f"Keep the day to {STOPS_MAX} stops."
+    seen, starts = set(), {}
+    for item in stops[:STOPS_MAX]:
+        sid = str(item.get("id") or "") if isinstance(item, dict) else ""
+        if not ID.fullmatch(sid) or sid in seen:
+            problems["stops"] = "A stop can't be read. Remove it and add it again."
+            continue
+        seen.add(sid)
+        stop = {"id": sid, "start": tidy(item.get("start"), 5), "end": tidy(item.get("end"), 5),
+                "icon": _day_icon(item.get("icon")), "title": tidy(item.get("title"), 80),
+                "text": tidy(item.get("text"), 600, lines=True), "items": _day_items(item.get("items"), ACTIVITIES_MAX)}
+        if item.get("hidden") is True:
+            stop["hidden"] = True
+        if not TIME.fullmatch(stop["start"]):
+            problems[f"stop.{sid}.start"] = "Choose when this starts."
+        elif stop["start"] in starts and not stop.get("hidden"):
+            problems[f"stop.{sid}.start"] = "Another stop starts at the same time. Change one of them."
+        elif stop["end"] and not TIME.fullmatch(stop["end"]):
+            problems[f"stop.{sid}.end"] = "Choose when this ends, or leave it empty."
+        elif stop["end"] and stop["end"] <= stop["start"]:
+            problems[f"stop.{sid}.end"] = "This has to end after it starts."
+        if not stop.get("hidden"):
+            starts[stop["start"]] = sid
+        if not stop["title"]:
+            problems[f"stop.{sid}.title"] = "Give this stop a name."
+        if any(not activity["title"] for activity in stop["items"]):
+            problems[f"stop.{sid}.items"] = "Give every activity a name."
+        value["stops"].append(stop)
+    if value["show"] and not starts and "stops" not in problems:
+        problems["stops"] = "Add at least one stop, or switch the joining day off."
+    if problems:
+        raise ContentProblems(problems)
+    value["stops"].sort(key=lambda stop: stop["start"])
     return value
 
 
@@ -319,6 +456,7 @@ PARTS = {
     "email": (DEFAULT_EMAIL, clean_email),
     "finish": (DEFAULT_FINISH, clean_finish),
     "company": (DEFAULT_COMPANY, clean_company),
+    "day": (DEFAULT_DAY, clean_day),
     "options": (DEFAULT_OPTIONS, clean_options),
 }
 _DEFAULTS = {key: clean(default) for key, (default, clean) in PARTS.items()}
@@ -339,9 +477,3 @@ def read(db, key: str) -> tuple[dict, int]:
         return default(key), 0
     # A part saved by an older release keeps working: settings added since use their default.
     return (row.value if key == "form" else {**default(key), **row.value}), row.version
-
-
-def read_all(db) -> dict[str, tuple[dict, int]]:
-    rows = {row.key: row for row in db.scalars(select(OnboardingConfig))}
-    return {key: ((rows[key].value if key == "form" else {**default(key), **rows[key].value}), rows[key].version) if key in rows
-            else (default(key), 0) for key in PARTS}

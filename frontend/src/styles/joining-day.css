@@ -1,0 +1,1177 @@
+/* The joining day (onboarding/JoiningDay.jsx), a section of the ending page: a sunrise, a dial whose
+   sun travels through the day's stops, and a send-off at dusk. It answers to the space it is given
+   (container queries), so HR's preview beside the editor shows the phone layout. */
+.jd {
+  color: var(--ink-700);
+  font-size: 17px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.jd :is(h2, h3, p) {
+  margin: 0;
+}
+.jd button {
+  transition:
+    background 0.25s,
+    border-color 0.25s,
+    color 0.25s,
+    box-shadow 0.25s,
+    transform 0.35s var(--ease-spring);
+}
+.jd-skyline {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: max(clamp(118px, 15cqi, 200px), 7.3cqi);
+}
+.jd-stars {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(1.6px 1.6px at 12% 18%, #fff, transparent),
+    radial-gradient(1.2px 1.2px at 22% 44%, #fff, transparent),
+    radial-gradient(1.8px 1.8px at 34% 12%, #ffe7b0, transparent),
+    radial-gradient(1.2px 1.2px at 46% 30%, #fff, transparent),
+    radial-gradient(1.5px 1.5px at 57% 9%, #fff, transparent),
+    radial-gradient(1.2px 1.2px at 66% 38%, #ffe7b0, transparent),
+    radial-gradient(1.8px 1.8px at 78% 16%, #fff, transparent),
+    radial-gradient(1.2px 1.2px at 88% 42%, #fff, transparent),
+    radial-gradient(1.5px 1.5px at 94% 11%, #fff, transparent),
+    radial-gradient(1.2px 1.2px at 5% 52%, #ffe7b0, transparent);
+}
+
+/* ---------------------------------------------------------------- sunrise */
+.jd-hero {
+  --sun-size: clamp(236px, 28cqi, 400px);
+  --horizon: clamp(52px, 7cqi, 100px);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(46px, 4.4cqi, 64px) 28px calc(var(--horizon) + var(--sun-size) / 2 + 24px);
+  background: linear-gradient(#141d58, #2d3195 28%, #6351bd 54%, #b975ae 72%, #f3ab8a 86%, #ffdca6);
+  color: rgb(239 238 255 / 94%);
+  text-align: center;
+}
+.jd-hero .jd-skyline {
+  z-index: -1;
+}
+.jd-rise {
+  position: absolute;
+  z-index: -2;
+  bottom: calc(var(--horizon) - var(--sun-size) / 2);
+  left: 50%;
+  width: var(--sun-size);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: linear-gradient(#fff4c9 8%, #ffdc83 34%, #ffb45c 62%);
+  box-shadow:
+    0 0 60px 18px rgb(255 220 140 / 55%),
+    0 0 200px 90px rgb(255 190 110 / 34%);
+  transform: translate(-50%, 62%);
+  transition: transform 2.6s var(--ease-out);
+}
+.jd-hero.seen .jd-rise {
+  transform: translate(-50%, 0);
+}
+.jd-hello {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+.jd-hello > * {
+  opacity: 0;
+  transform: translateY(24px);
+  transition:
+    opacity 0.9s var(--ease-out),
+    transform 0.9s var(--ease-out);
+}
+.jd-hero.seen .jd-hello > * {
+  opacity: 1;
+  transform: none;
+}
+.jd-hero.seen .jd-hello > :nth-child(2) {
+  transition-delay: 0.1s;
+}
+.jd-hero.seen .jd-hello > :nth-child(3) {
+  transition-delay: 0.2s;
+}
+.jd-hero.seen .jd-hello > :nth-child(n + 4) {
+  transition-delay: 0.3s;
+}
+.jd-eyebrow {
+  color: var(--gold-300);
+  font-family: var(--font-heading);
+  font-size: 15px;
+  font-weight: 800;
+}
+.jd-hello h2 {
+  max-width: 13em;
+  margin: 12px 0 16px;
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: clamp(46px, 7.4cqi, 90px);
+  font-weight: 400;
+  letter-spacing: -0.015em;
+  line-height: 1.02;
+}
+.jd-hello > p {
+  max-width: 36em;
+  font-size: clamp(16px, 1.6cqi, 18.5px);
+  line-height: 1.6;
+}
+.jd-hello > p + p {
+  margin-top: 10px;
+}
+.jd-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 24px;
+  padding: 10px 20px 10px 16px;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--royal-700);
+  font-family: var(--font-heading);
+  font-size: 16px;
+  font-weight: 800;
+  box-shadow: 0 10px 26px -10px rgb(6 10 36 / 60%);
+}
+.jd-date svg {
+  color: var(--gold-600);
+}
+.jd-count {
+  display: flex;
+  gap: 10px;
+  margin-top: 18px;
+}
+.jd-count span {
+  display: grid;
+  min-width: 82px;
+  padding: 11px 10px 10px;
+  border: 1px solid rgb(255 255 255 / 20%);
+  border-radius: 18px;
+  background: rgb(10 15 49 / 52%);
+}
+.jd-count b {
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 37px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.05;
+  animation: jd-tick 0.35s var(--ease-out);
+}
+@keyframes jd-tick {
+  from {
+    opacity: 0.2;
+    transform: translateY(-7px);
+  }
+}
+.jd-count small {
+  color: var(--gold-200);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.jd-today {
+  margin-top: 16px !important;
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 34px !important;
+}
+.jd-start {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 54px;
+  margin-top: 24px;
+  padding: 13px 26px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(120deg, #f6e5ba, #e5bf6b 55%, #d3a245);
+  color: var(--royal-900);
+  font-family: var(--font-heading);
+  font-size: 16px;
+  font-weight: 800;
+  box-shadow: 0 14px 30px -12px rgb(6 10 36 / 70%);
+}
+/* The coloured bits lean away from the pointer (--mx and --my run from -0.5 to 0.5). They float only
+   while they are on screen, for about a minute in all, so that a phone's battery can rest too. */
+.jd-bits i {
+  position: absolute;
+  z-index: -1;
+  top: var(--y);
+  left: var(--x);
+  translate: calc(var(--mx, 0) * var(--k) * -44px) calc(var(--my, 0) * var(--k) * -34px);
+  transition: translate 0.7s var(--ease-out);
+  animation: jd-bob calc(5s + var(--i) * 0.4s) calc(var(--i) * -0.7s) ease-in-out 8;
+}
+.jd-hero:is(:not(.seen), [data-away]) :is(.jd-bits i, .ob-nudge) {
+  animation-play-state: paused;
+}
+@keyframes jd-bob {
+  0%,
+  100% {
+    transform: translateY(0) rotate(calc(var(--i) * 29deg));
+  }
+  50% {
+    transform: translateY(-15px) rotate(calc(var(--i) * 29deg + 26deg));
+  }
+}
+.jd-bits .dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #8be1ff;
+}
+.jd-bits .bar {
+  width: 10px;
+  height: 21px;
+  border-radius: 4px;
+  background: #b4efc8;
+}
+.jd-bits .tri {
+  width: 19px;
+  height: 17px;
+  background: #ffd08a;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+.jd-bits .wave svg {
+  display: block;
+  width: 36px;
+  fill: none;
+  stroke: #a9b2ff;
+  stroke-linecap: round;
+  stroke-width: 4;
+}
+.jd-bits i:nth-child(3n) {
+  opacity: 0.75;
+}
+.jd-bits .dot:nth-child(2n + 1) {
+  background: #eacb86;
+}
+
+/* ---------------------------------------------------------------- the walk */
+.jd-walk {
+  display: grid;
+  grid-template-columns: minmax(360px, 440px) minmax(0, 1fr);
+  gap: 56px;
+  align-items: start;
+  padding: 78px max(28px, calc((100% - 1124px) / 2)) 84px;
+  background: linear-gradient(#fff7ec, #fff 620px);
+}
+.jd-dial {
+  position: sticky;
+  top: calc(var(--ob-head, 0px) + 28px);
+  overflow: hidden;
+  border-radius: 32px;
+  background: var(--guilloche), var(--royal-surface);
+  color: #fff;
+  box-shadow: var(--shadow-lg);
+}
+.jd-view {
+  position: relative;
+  aspect-ratio: 440 / 320;
+}
+.jd-sky,
+.jd-air {
+  position: absolute;
+  inset: 0;
+}
+.jd-sky .jd-skyline {
+  height: 15%;
+}
+.jd-spots {
+  position: absolute;
+  inset: 0;
+}
+.jd-spots > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.jd-track {
+  display: none;
+}
+.jd-spots .face {
+  fill: rgb(10 15 49 / 80%);
+  stroke: rgb(234 203 134 / 55%);
+  stroke-width: 1.5;
+}
+.jd-spots .way {
+  fill: none;
+  stroke: rgb(255 255 255 / 78%);
+  stroke-dasharray: 1 9;
+  stroke-linecap: round;
+  stroke-width: 3;
+}
+.jd-spots .gone:not(button) {
+  fill: none;
+  stroke: #ffd66e;
+  stroke-linecap: round;
+  stroke-width: 5;
+}
+.jd-spots > button {
+  position: absolute;
+  top: var(--y);
+  left: var(--x);
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: -22px;
+  padding: 0;
+  border: 2px solid rgb(255 255 255 / 82%);
+  border-radius: 50%;
+  background: var(--royal-700);
+  color: #fff;
+}
+.jd-spots > button.gone {
+  border-color: #ffd66e;
+  background: #fff;
+  color: var(--royal-700);
+}
+.jd-spots > button.on {
+  border-color: transparent;
+  background: none;
+  color: var(--royal-900);
+  transform: scale(1.14);
+}
+.jd-spots > button small {
+  position: absolute;
+  top: calc(50% + var(--ly));
+  left: calc(50% + var(--lx));
+  padding: 1px 7px 2px;
+  border-radius: 999px;
+  background: rgb(10 15 49 / 66%);
+  color: #fff;
+  font-family: var(--font-heading);
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.45;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+}
+.jd-spots > button.on small {
+  background: #ffd66e;
+  color: var(--royal-900);
+}
+/* So many stops that their times would lie on each other: only the one pointed at says its own. */
+.jd-spots.crowd > button:not(.on, :hover, :focus-visible) small {
+  display: none;
+}
+.jd-spots > button[data-live]::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border: 3px solid var(--emerald-500);
+  border-radius: 50%;
+  animation: ping 1.9s var(--ease-out) infinite;
+}
+.jd-sun {
+  position: absolute;
+  top: var(--y);
+  left: var(--x);
+  width: 62px;
+  height: 62px;
+  margin: -31px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 42% 38%, #fffdf2, #ffeeb6 42%, var(--sun) 78%);
+  box-shadow:
+    0 0 0 7px rgb(255 240 190 / 30%),
+    0 0 44px 14px var(--sun);
+}
+.jd-time {
+  position: absolute;
+  right: 0;
+  bottom: 19.6%;
+  left: 0;
+  text-align: center;
+  pointer-events: none;
+}
+.jd-time b {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 45px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.jd-time b small {
+  margin-left: -5px;
+  font-size: 21px;
+}
+.jd-time span {
+  color: var(--gold-200);
+  font-size: 13.5px;
+  font-weight: 650;
+}
+.jd-panel {
+  display: grid;
+  gap: 16px;
+  padding: 18px 22px 22px;
+}
+.jd-what small {
+  color: var(--gold-300);
+  font-family: var(--font-heading);
+  font-size: 13px;
+  font-weight: 800;
+}
+.jd-what strong {
+  display: block;
+  min-height: 2.3em;
+  margin-top: 1px;
+  font-family: var(--font-display);
+  font-size: 27px;
+  font-weight: 400;
+  line-height: 1.15;
+  animation: rise 0.5s var(--ease-out) both;
+}
+.jd-controls {
+  display: flex;
+  gap: 10px;
+}
+.jd-controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 48px;
+  border: 1.5px solid rgb(200 198 251 / 34%);
+  border-radius: 999px;
+  background: none;
+  color: #fff;
+  font-family: var(--font-heading);
+  font-size: 15px;
+  font-weight: 800;
+}
+.jd-controls .jd-step {
+  flex: 0 0 48px;
+}
+.jd-controls button:disabled {
+  opacity: 0.34;
+}
+.jd-controls .jd-play {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  border-color: transparent;
+  background: linear-gradient(120deg, #f6e5ba, #e5bf6b 55%, #d3a245);
+  color: var(--royal-900);
+}
+/* Fills up while Play waits on a stop. */
+.jd-play > i {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 5px;
+  background: var(--royal-700);
+  transform-origin: 0 50%;
+  animation: jd-fill var(--hold) linear both;
+}
+@keyframes jd-fill {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+/* ---------------------------------------------------------------- one stop */
+.jd-stops,
+.jd-card ol,
+.jd-end ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.jd-stop {
+  --soft: #edf7ff;
+  --strong: #a5dcfb;
+  --deep: #14508f;
+  outline: none;
+}
+.jd-stop.tint-1 {
+  --soft: #edfaf2;
+  --strong: #a9e8c4;
+  --deep: #07684c;
+}
+.jd-stop.tint-2 {
+  --soft: #fff4ea;
+  --strong: #f8cfa6;
+  --deep: #8b4a12;
+}
+.jd-card {
+  position: relative;
+  padding: 28px 30px;
+  border: 2px solid var(--strong);
+  border-radius: 28px;
+  background: var(--soft);
+  opacity: 0;
+  transform: translateY(36px);
+  transition:
+    opacity 0.7s var(--ease-out),
+    transform 0.7s var(--ease-out),
+    border-color 0.4s,
+    box-shadow 0.4s;
+}
+.jd-stop[data-seen] .jd-card {
+  opacity: 1;
+  transform: none;
+}
+.jd-stop.on .jd-card {
+  border-color: var(--gold-400);
+  box-shadow:
+    0 0 0 5px rgb(234 203 134 / 32%),
+    var(--shadow-lg);
+}
+.jd-stop:focus-visible .jd-card {
+  outline: 3px solid var(--indigo-500);
+  outline-offset: 6px;
+}
+.jd-card header {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+.jd-card header > div {
+  min-width: 0;
+}
+.jd-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 64px;
+  height: 64px;
+  border-radius: 21px;
+  background: var(--strong);
+  color: var(--deep);
+  transition: transform 0.6s var(--ease-spring);
+}
+.jd-stop.on .jd-icon {
+  transform: rotate(-6deg) scale(1.08);
+}
+.jd-when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 0.32em;
+  color: var(--deep);
+  font-family: var(--font-heading);
+  font-size: 15.5px;
+  font-weight: 800;
+}
+.jd-when em {
+  margin-left: 6px;
+  padding: 1px 10px 2px;
+  border-radius: 999px;
+  background: #fff;
+  font-size: 12.5px;
+  font-style: normal;
+}
+.jd-card h3 {
+  margin-top: 3px;
+  color: var(--ink-900);
+  font-family: var(--font-display);
+  font-size: 30px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+.jd-card > p {
+  margin-top: 14px;
+  font-size: 15.5px;
+  line-height: 1.6;
+}
+.jd-card ol {
+  display: grid;
+  gap: 2px;
+  margin-top: 20px;
+}
+.jd-card ol li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 9px 14px 9px 9px;
+  border-radius: 20px;
+  opacity: 0;
+  transform: translateX(22px);
+  transition:
+    opacity 0.6s calc(0.18s + var(--i) * 0.11s) var(--ease-out),
+    transform 0.6s calc(0.18s + var(--i) * 0.11s) var(--ease-out),
+    background 0.25s,
+    box-shadow 0.25s;
+}
+.jd-stop[data-seen] ol li {
+  opacity: 1;
+  transform: none;
+}
+.jd-card ol li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  top: 50%;
+  left: 31px;
+  width: 3px;
+  height: calc(100% + 2px);
+  background: var(--strong);
+}
+.jd-card ol li > span {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border: 3px solid var(--strong);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--deep);
+  transition: transform 0.45s var(--ease-spring);
+}
+.jd-card ol b {
+  color: var(--ink-900);
+  font-family: var(--font-heading);
+  font-size: 16.5px;
+  font-weight: 800;
+  line-height: 1.35;
+}
+.jd-card ol p {
+  color: var(--ink-600);
+  font-size: 15px;
+  line-height: 1.5;
+}
+.jd-live {
+  position: absolute;
+  top: -15px;
+  right: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px 5px 12px;
+  border-radius: 999px;
+  background: var(--emerald-600);
+  color: #fff;
+  font-family: var(--font-heading);
+  font-size: 13px;
+  font-weight: 800;
+}
+.jd-live::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #fff;
+  animation: jd-blink 1.4s ease-in-out infinite;
+}
+@keyframes jd-blink {
+  50% {
+    opacity: 0.35;
+  }
+}
+/* The road from one stop to the next. */
+.jd-next {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0 15px;
+  margin-left: 40px;
+  padding: 26px 16px 26px 0;
+  border: 0;
+  background: none;
+  color: var(--ink-600);
+  text-align: left;
+}
+.jd-next::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 21px;
+  border-left: 3px dotted var(--gold-400);
+}
+.jd-next svg {
+  position: relative;
+  grid-row: 1 / span 2;
+  grid-column: 1;
+  width: 44px;
+  height: 44px;
+  padding: 11px;
+  border: 2px solid var(--gold-400);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--gold-700);
+  transition: inherit;
+}
+.jd-next small {
+  grid-column: 2;
+  color: var(--gold-700);
+  font-family: var(--font-heading);
+  font-size: 13px;
+  font-weight: 800;
+}
+.jd-next b {
+  grid-column: 2;
+  color: var(--ink-900);
+  font-family: var(--font-heading);
+  font-size: 16px;
+  line-height: 1.35;
+}
+
+/* ---------------------------------------------------------------- dusk */
+.jd-end {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: 58vh; /* so that even the last stop can reach the reading line */
+  padding: 88px 28px clamp(180px, 21cqi, 270px);
+  background: linear-gradient(#0a0f31, #1a236b 34%, #523c93 64%, #b9638c 84%, #f3997a);
+  color: rgb(239 238 255 / 94%);
+  text-align: center;
+  outline: none;
+}
+.jd-end .jd-skyline {
+  z-index: -1;
+}
+.jd-end .jd-stars {
+  z-index: -2;
+}
+.jd-end .ob-confetti {
+  z-index: 0;
+}
+.jd-end > div:not(.ob-confetti) {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+.jd-end h2 {
+  max-width: 14em;
+  background: var(--gold-text);
+  background-clip: text;
+  color: transparent;
+  font-family: var(--font-display);
+  font-size: clamp(42px, 6.4cqi, 76px);
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+}
+.jd-end > div > p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 14px;
+  margin-top: 13px;
+  font-size: 18px;
+}
+.jd-end > div > p b {
+  padding: 4px 14px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 14%);
+  color: #fff;
+  font-family: var(--font-heading);
+  font-size: 14px;
+}
+.jd-end ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+  gap: 14px;
+  width: 100%;
+  max-width: 980px;
+  margin-top: 36px;
+  text-align: left;
+}
+.jd-end li {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 19px 20px;
+  border: 1px solid rgb(200 198 251 / 24%);
+  border-radius: 22px;
+  background: rgb(10 15 49 / 50%);
+  opacity: 0;
+  transform: translateY(24px);
+  transition:
+    opacity 0.7s calc(0.25s + var(--i) * 0.12s) var(--ease-out),
+    transform 0.7s calc(0.25s + var(--i) * 0.12s) var(--ease-out);
+}
+.jd-end.seen li {
+  opacity: 1;
+  transform: none;
+}
+.jd-end li > span {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 50px;
+  height: 50px;
+  border-radius: 17px;
+  background: linear-gradient(150deg, #f6e5ba, #d3a245);
+  color: var(--royal-900);
+}
+.jd-end li b {
+  color: var(--gold-300);
+  font-family: var(--font-heading);
+  font-size: 14px;
+  font-weight: 800;
+}
+.jd-end li p {
+  color: #fff;
+  font-size: 16.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.jd-again {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 50px;
+  margin-top: 34px;
+  padding: 11px 23px;
+  border: 1.5px solid rgb(255 255 255 / 44%);
+  border-radius: 999px;
+  background: rgb(10 15 49 / 36%);
+  color: #fff;
+  font-family: var(--font-heading);
+  font-size: 15px;
+  font-weight: 800;
+}
+
+/* ---------------------------------------------------------------- under the pointer */
+/* Only for pointers that hover: on a touch screen these would stay after a tap. */
+@media (hover: hover) {
+  .jd-start:hover {
+    box-shadow: 0 18px 38px -12px rgb(6 10 36 / 80%);
+  }
+  .jd-spots > button:not(.on):hover {
+    background: var(--indigo-500);
+    color: #fff;
+    transform: scale(1.12);
+  }
+  .jd-controls .jd-step:hover:not(:disabled) {
+    border-color: var(--gold-300);
+    color: var(--gold-300);
+  }
+  .jd-controls .jd-play:hover {
+    box-shadow: var(--glow-gold);
+  }
+  .jd-card ol li:hover {
+    background: #fff;
+    box-shadow: var(--shadow);
+  }
+  .jd-card ol li:hover > span {
+    transform: rotate(-9deg) scale(1.1);
+  }
+  .jd-next:hover b {
+    color: var(--indigo-600);
+  }
+  .jd-next:hover svg {
+    border-color: var(--indigo-500);
+    background: var(--indigo-500);
+    color: #fff;
+    transform: translateY(4px);
+  }
+  .jd-again:hover {
+    border-color: #fff;
+    background: rgb(10 15 49 / 62%);
+  }
+}
+
+/* ---------------------------------------------------------------- less room */
+@container (max-width: 900px) {
+  .jd-walk {
+    --side: max(16px, calc((100cqi - 688px) / 2));
+    grid-template-columns: minmax(0, 1fr);
+    gap: 26px;
+    padding: 0 var(--side) 58px;
+  }
+  /* The dial becomes a strip that stays on top: the time, the stop and the sun on its path. */
+  .jd-dial {
+    z-index: 4;
+    top: var(--ob-head, 0px);
+    display: grid;
+    grid-template-areas: "time what play" "spots spots spots";
+    grid-template-rows: 58px 48px; /* the same height whether a title takes one line or two */
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 11px 15px;
+    align-items: center;
+    margin-inline: calc(-1 * var(--side));
+    padding: 10px var(--side) 24px;
+    border-radius: 0 0 26px 26px;
+  }
+  .jd-view,
+  .jd-panel {
+    display: contents;
+  }
+  .jd-sky::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(rgb(10 15 49 / 70%), rgb(10 15 49 / 38%));
+  }
+  .jd-sky .jd-skyline {
+    display: none;
+  }
+  .jd-time,
+  .jd-what,
+  .jd-controls {
+    position: relative;
+  }
+  .jd-time {
+    right: auto;
+    bottom: auto;
+    left: auto;
+    grid-area: time;
+    text-align: left;
+  }
+  .jd-time b {
+    font-size: 30px;
+    white-space: nowrap;
+  }
+  .jd-time b small {
+    margin-left: -3px;
+    font-size: 16px;
+  }
+  .jd-time span {
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .jd-what {
+    grid-area: what;
+    padding-left: 15px;
+    border-left: 1px solid rgb(255 255 255 / 30%);
+  }
+  .jd-what small {
+    font-size: 12px;
+  }
+  .jd-what strong {
+    display: -webkit-box;
+    overflow: hidden;
+    min-height: 0;
+    font-family: var(--font-heading);
+    font-size: 15px;
+    font-weight: 800;
+    line-height: 1.3;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .jd-controls {
+    grid-area: play;
+  }
+  .jd-controls .jd-step,
+  .jd-controls .jd-play span {
+    display: none;
+  }
+  .jd-controls .jd-play {
+    flex: 0 0 48px;
+    padding: 0;
+  }
+  .jd-spots {
+    position: relative;
+    inset: auto;
+    grid-area: spots;
+    height: 48px;
+  }
+  .jd-spots .jd-arc {
+    display: none;
+  }
+  .jd-track {
+    display: block;
+  }
+  .jd-track path {
+    vector-effect: non-scaling-stroke;
+  }
+  .jd-spots > button {
+    top: var(--py);
+    left: var(--px);
+    width: 36px;
+    height: 36px;
+    margin: -18px;
+  }
+  .jd-spots > button svg {
+    width: 17px;
+  }
+  .jd-spots > button small {
+    top: calc(50% + 28px);
+    left: 50%;
+    font-size: 11px;
+  }
+  .jd-spots.many > button {
+    width: 28px;
+    height: 28px;
+    margin: -14px;
+  }
+  .jd-spots.many > button svg {
+    width: 14px;
+  }
+  .jd-spots.many > button:not(.on) small {
+    display: none;
+  }
+  .jd-sun {
+    top: var(--py);
+    left: var(--px);
+    width: 46px;
+    height: 46px;
+    margin: -23px;
+    box-shadow:
+      0 0 0 5px rgb(255 240 190 / 28%),
+      0 0 26px 7px var(--sun);
+  }
+}
+@container (max-width: 620px) {
+  .jd-hero {
+    padding-inline: 20px;
+  }
+  .jd-bits i {
+    top: var(--py);
+    left: var(--px);
+    scale: 0.8;
+  }
+  .jd-bits .wide {
+    display: none;
+  }
+  .jd-count {
+    gap: 7px;
+  }
+  .jd-count span {
+    min-width: 72px;
+    padding: 9px 6px 8px;
+    border-radius: 16px;
+  }
+  .jd-count b {
+    font-size: 31px;
+  }
+  .jd-card {
+    padding: 22px 18px;
+    border-radius: 24px;
+  }
+  .jd-card header {
+    gap: 14px;
+  }
+  .jd-icon {
+    align-self: start;
+    width: 52px;
+    height: 52px;
+    border-radius: 17px;
+  }
+  .jd-card h3 {
+    font-size: 25px;
+  }
+  .jd-card ol {
+    margin-top: 15px;
+  }
+  .jd-card ol li {
+    gap: 13px;
+    padding: 9px 4px;
+  }
+  .jd-card ol li:not(:last-child)::before {
+    left: 26px;
+  }
+  .jd-next {
+    margin-left: 22px;
+  }
+  .jd-end {
+    padding: 64px 18px 168px;
+  }
+  .jd-end > div > p {
+    font-size: 16.5px;
+  }
+  .jd-end li {
+    padding: 15px 16px;
+  }
+}
+@container (max-width: 375px) {
+  .jd-count span {
+    min-width: 62px;
+  }
+  .jd-when em {
+    margin-left: 0;
+  }
+}
+/* A low window: a smaller sunrise, and the whole dial still fits beside the stops. */
+@media (max-height: 780px) {
+  @container (min-width: 901px) {
+    .jd-hero {
+      --sun-size: 290px;
+      --horizon: 74px;
+      padding-top: 36px;
+    }
+    .jd-hello h2 {
+      font-size: 70px;
+    }
+  }
+}
+@media (max-height: 660px) {
+  @container (min-width: 901px) {
+    .jd-dial {
+      top: calc(var(--ob-head, 0px) + 12px);
+    }
+    .jd-panel {
+      gap: 9px;
+      padding: 12px 20px 16px;
+    }
+    .jd-what strong {
+      font-size: 22px;
+    }
+  }
+}
+/* A phone held sideways has no room for a strip that stays. */
+@media (max-height: 480px) {
+  .jd .jd-dial {
+    position: relative;
+    top: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .jd *,
+  .jd *::before,
+  .jd *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+  }
+  /* The wait on each stop is a clock, not an ornament. */
+  .jd .jd-play > i {
+    animation-duration: var(--hold) !important;
+  }
+}
+/* On paper: the whole plan, without what only moves on a screen. */
+@media print {
+  .jd {
+    print-color-adjust: exact;
+  }
+  .jd * {
+    animation: none !important;
+    transition: none !important;
+  }
+  .jd-hello > *,
+  .jd-card,
+  .jd-card ol li,
+  .jd-end li {
+    opacity: 1;
+    transform: none;
+  }
+  .jd-bits,
+  .jd-dial,
+  .jd-next,
+  .jd-start,
+  .jd-again,
+  .jd-count,
+  .jd-end .ob-confetti {
+    display: none;
+  }
+  .jd-walk {
+    display: block;
+    padding-block: 30px;
+  }
+  .jd-card {
+    margin-bottom: 22px;
+    break-inside: avoid;
+  }
+}

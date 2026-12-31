@@ -22,23 +22,22 @@ import {
 } from "lucide-react";
 import { Button } from "../../ui";
 import CompanyBrief, { BriefStory } from "../../onboarding/CompanyBrief";
-import FinishPage from "../../onboarding/FinishPage";
+import { EndingPage, FullPage } from "./PagePreview";
 import { useDraft } from "./drafts";
 import { DraftBar, DraftProblems, Entry, Over, Problem, move, newId, reorder, useDrag } from "./parts";
+import { SAMPLE_READER, previewCompany } from "./preview";
 
-const fill = (text, options) =>
-  (text || "").replace(/\{(\w+)\}/g, (whole, key) => ({ name: "Asha Verma", first_name: "Asha", company: "Walkwel Technology", hr_email: options.contact_email })[key] ?? whole);
-
-export function FinishEditor({ options, onSaved, onOpenCompany }) {
+export function FinishEditor({ options, onSaved }) {
   const draft = useDraft("finish");
   const { value, problems } = draft;
+  const [full, setFull] = useState(false);
+  const scroller = useRef(null);
   const set = (key, next, tag = key) => {
     draft.set((v) => ({ ...v, [key]: next }), tag);
     if (problems[key]) draft.clearProblem(key);
   };
   const box = (key) => ({ value: value[key], onChange: (e) => set(key, e.target.value) });
   const setItem = (i, changes, tag) => set("bring", value.bring.map((x, n) => (n === i ? { ...x, ...changes } : x)), `bring-${i}-${tag}`);
-  const shown = { ...value, headline: fill(value.headline, options), message: fill(value.message, options) };
   return (
     <div className="oa-editor">
       <section className="oa-edit">
@@ -82,6 +81,7 @@ export function FinishEditor({ options, onSaved, onOpenCompany }) {
         </fieldset>
         <fieldset>
           <legend>Company card</legend>
+          <p className="oa-note">Opens the company brief. The joining day comes after it on the page, and has its own tab.</p>
           <Entry label="Title" problem={problems.company_title}>
             <input {...box("company_title")} maxLength={120} />
           </Entry>
@@ -99,18 +99,15 @@ export function FinishEditor({ options, onSaved, onOpenCompany }) {
           </Entry>
         </fieldset>
       </section>
-      <section className="oa-live page ob-box" aria-label="Preview">
-        <FinishPage
-          finish={shown}
-          submittedAt={Date.now() / 1000}
-          messages={[]}
-          onSend={async () => {
-            throw new Error("This is a preview, so nothing is sent.");
-          }}
-          onOpenCompany={onOpenCompany}
-          contact={{ email: options.contact_email, phone: options.contact_phone }}
-        />
+      <section className="oa-live story" aria-label="Preview">
+        <Button variant="secondary" icon={Eye} onClick={() => setFull(true)}>
+          Full screen, as candidates see it
+        </Button>
+        <div className="ob-box" ref={scroller}>
+          <EndingPage options={options} root={scroller} />
+        </div>
       </section>
+      {full && <FullPage options={options} onClose={() => setFull(false)} />}
     </div>
   );
 }
@@ -214,11 +211,13 @@ function BlockEditor({ block, problem, onChange }) {
   );
 }
 
-export function CompanyEditor({ onSaved, full, setFull }) {
+export function CompanyEditor({ onSaved }) {
   const draft = useDraft("company");
   const { value, problems } = draft;
   const [open, setOpen] = useState(""),
-    [choosing, setChoosing] = useState(false);
+    [choosing, setChoosing] = useState(false),
+    [full, setFull] = useState(false);
+  const shown = previewCompany(value);
   const scroller = useRef(null);
   const set = (changes, tag) => draft.set((v) => ({ ...v, ...changes }), tag);
   const setBlock = (id, changes, tag) => {
@@ -252,6 +251,24 @@ export function CompanyEditor({ onSaved, full, setFull }) {
           </Entry>
           <Entry label="Introduction">
             <textarea rows={3} value={value.intro} maxLength={1500} onChange={(e) => set({ intro: e.target.value }, "intro")} />
+          </Entry>
+        </fieldset>
+        <fieldset>
+          <legend>Website link</legend>
+          <Entry label="Web address" hint="Shown at the top and the end of the brief; it opens in a new tab. Leave it empty for no link." problem={problems.site}>
+            <input
+              inputMode="url"
+              value={value.site}
+              maxLength={300}
+              placeholder="https://walkweltech.com"
+              onChange={(e) => {
+                set({ site: e.target.value }, "site");
+                if (problems.site) draft.clearProblem("site");
+              }}
+            />
+          </Entry>
+          <Entry label="Words on the link">
+            <input value={value.site_label} maxLength={60} placeholder="Visit walkweltech.com" onChange={(e) => set({ site_label: e.target.value }, "site_label")} />
           </Entry>
         </fieldset>
         <fieldset>
@@ -317,12 +334,12 @@ export function CompanyEditor({ onSaved, full, setFull }) {
           Full screen, as candidates see it
         </Button>
         <div ref={scroller}>
-          <BriefStory company={value} root={scroller} />
+          <BriefStory company={shown} root={scroller} />
         </div>
       </section>
       {full && (
         <Over>
-          <CompanyBrief company={value} reader="Asha Verma · asha.verma@example.com" onClose={() => setFull(false)} />
+          <CompanyBrief company={shown} reader={SAMPLE_READER} onClose={() => setFull(false)} />
         </Over>
       )}
     </div>

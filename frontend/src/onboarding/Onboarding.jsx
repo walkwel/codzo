@@ -8,11 +8,13 @@ import { documentUrl, request, uploadDocument } from "./client";
 import CompanyBrief from "./CompanyBrief";
 import FinishPage from "./FinishPage";
 import FormFlow, { REVIEW, Welcome } from "./FormFlow";
+import { headOver, slideTo } from "./motion";
 import { fileProblem } from "./rules";
 import Verify from "./Verify";
 
 const linkToken = () => decodeURIComponent(location.pathname.replace(/^\/onboarding\/?/, "").replace(/\/+$/, ""));
 const SAVE_AFTER = 1200; // ms of quiet before saving
+const UNSURE = [0, 401, 502, 504]; // replies that leave open whether this save, or an earlier try of it, arrived
 
 function Mark() {
   return (
@@ -127,7 +129,7 @@ export default function Onboarding() {
     [opening, setOpening] = useState(false),
     [companyError, setCompanyError] = useState("");
   // What the saver works with, always current whatever render it was started from.
-  const live = useRef({ answers: {}, revision: 0, version: 0, dirty: false, running: null, timer: null, stopped: true, tries: 0 }).current;
+  const live = useRef({ answers: {}, revision: 0, version: 0, dirty: false, running: null, unanswered: null, timer: null, stopped: true, tries: 0 }).current;
 
   useEffect(() => {
     document.title = "Walkwel Onboarding";
@@ -152,7 +154,7 @@ export default function Onboarding() {
         return me;
       }
       clearTimeout(live.timer);
-      Object.assign(live, { answers: me.answers, revision: me.revision, version: me.form_version, dirty: false, stopped: false, tries: 0 });
+      Object.assign(live, { answers: me.answers, revision: me.revision, version: me.form_version, dirty: false, unanswered: null, stopped: false, tries: 0 });
       setAnswers(me.answers);
       setFiles(me.files);
       setSave({ state: "saved", at: null });
@@ -192,18 +194,21 @@ export default function Onboarding() {
   const flush = useCallback(
     (options = {}) => {
       clearTimeout(live.timer);
-      if (live.running) return live.running.then(() => (live.dirty && !live.stopped ? flush(options) : undefined));
+      const rest = () => (live.dirty && !live.stopped ? flush(options) : undefined);
+      if (live.running) return live.running.then(rest);
       if (!live.dirty || live.stopped) return Promise.resolve();
       live.dirty = false;
       setSave((s) => ({ ...s, state: "saving" }));
-      live.running = request("/answers", {
-        method: "PUT",
-        body: { answers: live.answers, revision: live.revision, form_version: live.version },
-        keepalive: options.keepalive,
-      })
+      // A save that got no reply may have arrived all the same. It is sent again just as it was, so
+      // that the server can tell, and then what was typed since.
+      const again = live.unanswered,
+        sent = again || { answers: live.answers, revision: live.revision, form_version: live.version };
+      live.unanswered = null;
+      live.running = request("/answers", { method: "PUT", body: sent, keepalive: options.keepalive })
         .then((result) => {
           live.revision = result.revision;
           live.tries = 0;
+          if (again && again.answers !== live.answers) live.dirty = true;
           setSave({ state: live.dirty ? "waiting" : "saved", at: result.saved_at });
           if (result.form_version !== live.version && !live.dirty) {
             setNotice("Our HR team has just updated this form. Your answers are safe; please look for anything new.");
@@ -213,6 +218,7 @@ export default function Onboarding() {
         })
         .catch((e) => {
           live.dirty = true;
+          if (UNSURE.includes(e.status)) live.unanswered = sent;
           if (e.status === 401) {
             live.stopped = true;
             setSignedOut(true);
@@ -226,7 +232,7 @@ export default function Onboarding() {
             live.tries += 1;
             setSave((s) => ({ ...s, state: "offline" }));
             clearTimeout(live.timer);
-            live.timer = setTimeout(() => flush(), Math.min(30_000, 2000 * 2 ** live.tries));
+            live.timer = setTimeout(() => flush().catch(() => {}), Math.min(30_000, 2000 * 2 ** live.tries));
           }
           throw e;
         })
@@ -237,7 +243,7 @@ export default function Onboarding() {
             live.timer = setTimeout(() => flush().catch(() => {}), SAVE_AFTER);
           }
         });
-      return live.running;
+      return again ? live.running.then(rest) : live.running;
     },
     [live, load, open],
   );
@@ -289,6 +295,11 @@ export default function Onboarding() {
       ...all,
       [field]: changes === null ? (all[field] || []).filter((u) => u.key !== key) : (all[field] || []).map((u) => (u.key === key ? { ...u, ...changes } : u)),
     }));
+  const addFiles = (field, rows) =>
+    setFiles((all) => {
+      const known = all[field.id] || [];
+      return { ...all, [field.id]: [...known, ...rows.filter((row) => !known.some((f) => f.id === row.id))] };
+    });
   const upload = (field, list, cut) => {
     // Earlier refusals clear once someone tries again.
     setUploads((all) => ({ ...all, [field.id]: (all[field.id] || []).filter((u) => !u.error) }));
@@ -303,15 +314,21 @@ export default function Onboarding() {
       transfer.done
         .then((row) => {
           setUpload(field.id, key, null);
-          setFiles((all) => ({ ...all, [field.id]: [...(all[field.id] || []), row] }));
+          addFiles(field, [row]);
         })
-        .catch((e) => {
+        .catch(async (e) => {
           if (e.status === -1) return;
           if (e.status === 401) {
             live.stopped = true;
             setSignedOut(true);
           }
-          setUpload(field.id, key, { error: e.message });
+          // A document may have arrived although the reply didn't: show what the server has.
+          if ([0, 409].includes(e.status)) {
+            const rows = await request("/me").then((me) => me.files?.[field.id] || [], () => []);
+            addFiles(field, rows);
+            if (!e.status && rows.some((row) => row.name === file.name && row.size === file.size)) return setUpload(field.id, key, null);
+          }
+          return setUpload(field.id, key, { error: e.message });
         })
         .finally(() => delete transfers[key]);
     }
@@ -366,7 +383,7 @@ export default function Onboarding() {
       const me = await request("/me");
       setSignedOut(false);
       if (me.state === "finished") return load();
-      if (me.revision !== live.revision) {
+      if (me.revision !== live.revision && !live.unanswered) {
         setSave((s) => ({ ...s, state: "conflict", message: "This form was changed in another tab or on another device. Load the latest version to carry on." }));
         return undefined;
       }
@@ -387,8 +404,21 @@ export default function Onboarding() {
       throw e;
     }
   };
-  // New replies appear without reloading the page.
-  const watching = phase === "finished" || help;
+  // New replies appear without reloading the page. One counts as read once it could be read: on the
+  // ending page the questions come last, so not before they are on screen.
+  const questions = useRef(null);
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (phase !== "finished") return undefined;
+    const watcher = new IntersectionObserver(([entry]) => setAsking(entry.isIntersecting), { rootMargin: "0px 0px -160px 0px" });
+    watcher.observe(questions.current);
+    return () => {
+      watcher.disconnect();
+      setAsking(false);
+    };
+  }, [phase]);
+  const watching = phase === "finished" || help,
+    reading = asking || help;
   useEffect(() => {
     if (!["form", "finished"].includes(phase) || signedOut) return undefined;
     const look = async () => {
@@ -404,13 +434,14 @@ export default function Onboarding() {
   }, [phase, signedOut, watching]);
   const unread = messages.filter((m) => m.sender === "hr" && !m.read).length;
   useEffect(() => {
-    if (!watching || !unread || signedOut) return;
+    if (!reading || !unread || signedOut) return;
     request("/messages/read", { method: "POST" })
       .then(() => setMessages((all) => all.map((m) => (m.sender === "hr" ? { ...m, read: true } : m))))
       .catch(() => {});
-  }, [watching, unread, signedOut]);
+  }, [reading, unread, signedOut]);
 
   const openCompany = async () => {
+    if (opening) return;
     setOpening(true);
     setCompanyError("");
     try {
@@ -445,12 +476,10 @@ export default function Onboarding() {
           <Mark />
           {form && started && <SaveState save={save} onRetry={() => flush().catch(() => {})} />}
           <div>
-            {form && (
-              <button type="button" className="ob-top-button" onClick={() => setHelp(true)}>
-                <HelpCircle size={17} /> <span>Ask HR</span>
-                {unread > 0 && <em aria-label={`${unread} new replies`}>{unread}</em>}
-              </button>
-            )}
+            <button type="button" className="ob-top-button" onClick={() => (form ? setHelp(true) : slideTo(questions.current, null, headOver(questions.current) + 20))}>
+              <HelpCircle size={17} /> <span>Ask HR</span>
+              {unread > 0 && <em aria-label={unread === 1 ? "1 new reply" : `${unread} new replies`}>{unread}</em>}
+            </button>
             <button type="button" className="ob-top-button" onClick={leave}>
               <LogOut size={16} /> <span>Sign out</span>
             </button>
@@ -512,6 +541,8 @@ export default function Onboarding() {
         ) : (
           <FinishPage
             finish={view.finish}
+            day={view.day}
+            questions={questions}
             submittedAt={view.submitted_at}
             justSubmitted={justSubmitted}
             messages={messages}

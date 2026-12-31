@@ -489,9 +489,9 @@ class Throttle(Base):
 
 class OnboardingConfig(Base):
     """What the HR team customises for onboarding, one row per part (onboarding_content.PARTS:
-    the form, the emails, the ending page, the company brief, the options). A part nobody has
-    saved yet has no row and uses the built-in default. ``version`` counts saves, so two
-    administrators editing at once can't overwrite each other unawares."""
+    the form, the emails, the ending page, the company brief, the joining day, the options). A
+    part nobody has saved yet has no row and uses the built-in default. ``version`` counts saves,
+    so two administrators editing at once can't overwrite each other unawares."""
     __tablename__ = "platform_onboarding_config"
     key: Mapped[str] = mapped_column(String(16), primary_key=True)
     value: Mapped[dict] = mapped_column(JSON, default=dict)

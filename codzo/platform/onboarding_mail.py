@@ -173,10 +173,12 @@ def queue_code(db, person: OnboardingPerson, code: str, email: dict, minutes: in
     return _queue(db, person, message, kind=CODE_KIND, email=email)
 
 
-def queue_received(db, person, email: dict) -> None:
+def queue_received(db, person, email: dict, *, day: bool) -> None:
+    """``day``: their page also shows the joining day, hour by hour."""
+    page = ("to see your joining day hour by hour and what to bring, to read about Walkwel, or to ask us a question." if day else
+            "to see what to bring on your joining day, read about Walkwel, or ask us a question.")
     _queue(db, person, _note("We've received your joining form", [
-        f"Hi {first_name(person.name)}, thank you! Your joining form and documents have reached our HR team.",
-        "Open your link any time to see what to bring on your joining day, read about Walkwel, or ask us a question."],
+        f"Hi {first_name(person.name)}, thank you! Your joining form and documents have reached our HR team.", f"Open your link any time {page}"],
         link=person_link(person), button="Open my onboarding page", sign=f"Warm regards,\n{email['sender_name']}"), kind=NOTE_KIND, email=email)
 
 

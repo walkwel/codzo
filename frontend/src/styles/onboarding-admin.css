@@ -94,8 +94,9 @@
 }
 .oa-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: 13px;
+  gap: 11px 13px;
   margin-bottom: 18px;
   padding: 14px 18px;
   border: 1px solid var(--line);
@@ -108,7 +109,7 @@
   margin-top: 1px;
 }
 .oa-banner > div {
-  flex: 1;
+  flex: 1 1 210px;
   min-width: 0;
 }
 .oa-banner b {
@@ -2498,7 +2499,7 @@
   width: 30px;
 }
 .oa-columns .open > div:first-child > button:first-child > svg:last-child,
-.oa-blocks .open button > svg:last-child {
+.oa-blocks .open > div:first-child > button:not(.icon-btn) > svg:last-child {
   transform: rotate(180deg);
 }
 .oa-rules {
@@ -2608,18 +2609,9 @@
   top: 152px;
   min-width: 0;
 }
-.oa-live > .oa-mail,
-.oa-live.page {
+.oa-live > .oa-mail {
   overflow-y: auto;
   max-height: calc(100dvh - 176px);
-}
-.oa-live.page {
-  border: 1px solid var(--line);
-  border-radius: 24px;
-  background: var(--canvas);
-}
-.oa-live.page .ob-finish {
-  padding: 16px;
 }
 .oa-live.story {
   display: grid;
@@ -2636,8 +2628,23 @@
   border-radius: 24px;
   background: #fff;
 }
+.oa-live.story > .ob-box {
+  background: var(--canvas);
+}
 .oa-live .cb-hero {
   min-height: 420px;
+}
+/* The ending page in full: from edge to edge as on a computer, or in the frame of a phone. */
+.oa-page .oa-canvas {
+  flex: 1;
+  min-height: 0;
+}
+.oa-page .oa-canvas.desktop {
+  padding: 0;
+  background: var(--canvas);
+}
+.oa-page .oa-sheet.desktop {
+  max-width: none;
 }
 .oa-sender {
   display: flex;
@@ -2768,6 +2775,110 @@
 .oa-items .icon-btn {
   width: 30px;
 }
+/* Lines with an icon to choose: a stop's activities, the good-to-know lines. */
+.oa-icon-pick {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1.5px solid var(--indigo-100);
+  border-radius: 13px;
+  background: var(--indigo-50);
+  color: var(--indigo-600);
+}
+.oa-icon-pick:hover,
+.oa-icon-pick.on {
+  border-color: var(--indigo-500);
+  background: var(--indigo-500);
+  color: #fff;
+}
+.oa-items.icons li {
+  grid-template-columns: 44px minmax(0, 1fr) 32px 32px;
+  gap: 0 4px;
+  padding: 6px;
+}
+.oa-items.icons li > .oa-icon-pick {
+  grid-row: 1 / span 2;
+  grid-column: 1;
+}
+.oa-items.icons li > input:nth-child(2) {
+  grid-row: 1;
+  grid-column: 2;
+  padding: 6px 10px 2px;
+  color: var(--ink-900);
+  font-size: inherit;
+  font-weight: 650;
+}
+.oa-items.icons li > input:nth-child(3) {
+  grid-row: 2;
+  grid-column: 2;
+  padding: 2px 10px 6px;
+  color: var(--ink-600);
+  font-size: 13.5px;
+}
+.oa-items.icons li > .icon-btn {
+  grid-row: 1 / span 2;
+  grid-column: 3;
+}
+.oa-items.icons li > .icon-btn:nth-child(5) {
+  grid-column: 4;
+}
+.oa-icon-choice.small {
+  grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+}
+.oa-icon-choice.small button {
+  height: 40px;
+  border-radius: 11px;
+}
+.oa-items.icons li > .oa-icon-choice {
+  grid-row: 3;
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  padding: 10px 4px 4px;
+  border-top: 1px solid var(--line);
+}
+.oa-titled {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 12px;
+}
+.oa-titled > .oa-icon-pick {
+  width: 48px;
+  height: 48px;
+  margin-top: 27px;
+}
+.oa-lines {
+  display: grid;
+  gap: 8px;
+}
+.oa-lines > b {
+  color: var(--ink-800);
+  font-family: var(--font-heading);
+  font-size: 13.5px;
+}
+.oa-stops em {
+  display: grid;
+  justify-items: center;
+  flex: 0 0 58px;
+  padding: 6px 0 5px;
+  border-radius: 11px;
+  background: var(--gold-100);
+  color: var(--gold-700);
+  font-family: var(--font-heading);
+  font-size: 14px;
+  font-style: normal;
+  font-weight: 800;
+  line-height: 1.1;
+}
+.oa-blocks.oa-stops li em small {
+  color: inherit;
+  font-size: 11px;
+}
+.oa-stops .open em {
+  background: var(--royal-800);
+  color: var(--gold-300);
+}
 .oa-blocks li {
   border: 1px solid var(--line);
   border-radius: 15px;
@@ -2844,6 +2955,21 @@
 }
 
 /* ---------------------------------------------------------------- smaller screens */
+@media (min-width: 801px) and (max-width: 1420px) {
+  .oa-nav {
+    gap: 2px;
+  }
+  .oa-nav button {
+    gap: 6px;
+    padding-inline: 9px;
+    font-size: 13px;
+  }
+}
+@media (min-width: 801px) and (max-width: 1240px) {
+  .oa-nav button > svg {
+    display: none;
+  }
+}
 @media (max-width: 1320px) {
   .oa-stages {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -3076,7 +3202,7 @@
     padding-right: 9px;
     font-size: 12px;
   }
-  .oa-builder .oa-choice[aria-label="Screen size"] {
+  .oa-full .oa-choice[aria-label="Screen size"] {
     display: none;
   }
   .oa-outline,
@@ -3189,7 +3315,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
   .oa-blocks .oa-grip,
-  .oa-blocks li:not(.open) .icon-btn {
+  .oa-blocks > li:not(.open) .icon-btn {
     display: none;
   }
   .oa-blocks li > div:first-child {
@@ -3202,6 +3328,17 @@
   .oa-blocks .icon-btn {
     width: 42px;
     height: 42px;
+  }
+  .oa-items.icons li {
+    grid-template-columns: 44px minmax(0, 1fr) 38px 38px;
+  }
+  .oa-items.icons li > .icon-btn {
+    grid-row: 1;
+    width: 38px;
+    height: 38px;
+  }
+  .oa-items.icons li > input:nth-child(3) {
+    grid-column: 2 / -1;
   }
 }
 @media (prefers-reduced-motion: reduce) {

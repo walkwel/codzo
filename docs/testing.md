@@ -534,3 +534,54 @@ without marks.
 
 Not verified here: delivery through a real mail provider (the tests use a local SMTP
 server and a stand-in for Microsoft 365), and the live server's own settings.
+
+## Joining day on the ending page — 31 December 2026
+
+Changes covered: the page candidates see after submitting now has the company brief and the
+joining day as two separate sections. The brief opens in full screen when clicked, and links
+to walkweltech.com. The joining day, stop by stop, is always open on the page. HR can change
+both and see the whole page as candidates do (see [onboarding](onboarding.md)). The form and
+the page now also cope with replies that a weak connection loses.
+
+- **Onboarding backend: 96 tests** in `tests/test_onboarding.py`, on SQLite and (all but the
+  59 shared rule examples) on PostgreSQL 16. The 3 new ones cover the joining day candidates
+  receive and when it starts in India time, what HR can save for it, and the website link,
+  which must be an ordinary web page.
+- **The whole backend suite as the pipeline runs it** (Python 3.12, newest package versions
+  `requirements.txt` allows, without the `sandbox` tests): 703 passed.
+- **Unit tests: 84 passed.** New: `joiningDay.test.js`, `onboardingPreview.test.js` and
+  `onboardingClient.test.js`.
+- **Browser: `onboarding.spec.js` (6 journeys) passes.** Two are new. In one, HR plans the day
+  and a joiner finds it on the ending page, walks through it with the buttons, the arrow keys,
+  a tap and *Play*, opens the brief and its website link, and asks a question. The website
+  isn't told the page's address, which is the candidate's private link. In the other, the
+  replies to a save, an upload, the submission and the brief never reach the page.
+- **Browser regression:** `platform`, `invitations`, `email-settings`, `contact-and-delete`,
+  `invigilation-pdf`, `results-export` and `saved-work` pass.
+- **Screens** were reviewed from 320 to 1920 px wide, on a phone held sideways, in HR's
+  previews, and printed. Also checked: one stop and twelve, a day without a date, the joining
+  day itself (now, next, over), reduced motion, touch, and the keyboard alone.
+- **Found while testing and fixed: lost replies.** This was in the version before too. When
+  the server had done its part but its reply got lost, a save was taken for a change "in
+  another tab" and saving stopped; an uploaded document was reported as failed and could not
+  be sent again; and a reply cut off halfway could take the whole page down. The same save
+  sent again is now recognized, the page asks which documents have arrived, and half a reply
+  counts as none. Six simulated candidates typed for half a minute while about half of their
+  saves were lost, cut off or answered with an error: every answer was kept, with no false
+  alarm.
+- **Found while testing and fixed: a page that never rested.** Small animations kept a slow
+  phone's processor (this computer, slowed down four times) 40 to 75 % busy with the page
+  standing still. They now stop when they are off screen or after a while: 3 to 8 % then.
+- **Smaller fixes, also in the version before:** the buttons of an opened part in the Company
+  brief editor had their icons upside down; a part of the brief several screens tall stayed
+  blank; on phones, the icon buttons in the page's header had no name for screen readers; and
+  a very long word pushed the ending page sideways.
+- **While an update goes live,** the page and the server can be a version apart for a moment.
+  Checked both ways: a newer admin page says that Onboarding is being updated and carries on
+  after *Try again*, a newer candidate page works with the older server, and a company brief
+  saved from an admin tab opened before the update keeps the website link.
+- **For the next tester:** headless Chrome draws without a graphics card here, so more than
+  two or three at once starve the computer. Page loads then time out although the server is
+  fine: a computation of 73 ms took up to 5.7 seconds at the same moments.
+
+Not verified here: the live server's own settings, and delivery through a real mail provider.

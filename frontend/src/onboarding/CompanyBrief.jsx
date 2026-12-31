@@ -1,8 +1,9 @@
 // The company brief: a full-screen, view-only story about Walkwel. It is never a file: it
 // can't be printed, selected or saved from the page, and it carries the reader's name.
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowDown, EyeOff, Quote, X } from "lucide-react";
+import { ArrowDown, ArrowUpRight, EyeOff, Quote, X } from "lucide-react";
 import { useLayer } from "../ui";
+import Paragraphs from "./Paragraphs";
 
 // "200+" counts up from zero; anything that isn't a small number just appears.
 function Counted({ text, run }) {
@@ -26,27 +27,21 @@ function Counted({ text, run }) {
   return match ? `${match[1]}${still ? target : value}${match[3]}` : text;
 }
 
-function Paragraphs({ text }) {
-  return (text || "")
-    .split(/\n{2,}/)
-    .filter((p) => p.trim())
-    .map((p, i) => (
-      <p key={i}>
-        {p.split("\n").map((line, j) => (
-          <React.Fragment key={j}>
-            {j > 0 && <br />}
-            {line}
-          </React.Fragment>
-        ))}
-      </p>
-    ));
-}
+// Walkwel's own website, in a new tab. It isn't told where the reader comes from: the address of
+// this page is their private link.
+const Site = ({ company: { site, site_label: label } }) =>
+  site ? (
+    <a className="cb-site" href={site} target="_blank" rel="noopener noreferrer">
+      {label} <ArrowUpRight size={17} aria-hidden="true" />
+    </a>
+  ) : null;
 
 function Block({ block, number, root }) {
   const ref = useRef(null);
   const [seen, setSeen] = useState(false);
+  // It appears once it has come a little into view, however many screens tall HR made it.
   useEffect(() => {
-    const watcher = new IntersectionObserver(([entry]) => entry.isIntersecting && setSeen(true), { root: root?.current || null, threshold: 0.12 });
+    const watcher = new IntersectionObserver(([entry]) => entry.isIntersecting && setSeen(true), { root: root?.current || null, rootMargin: "0px 0px -9% 0px" });
     watcher.observe(ref.current);
     return () => watcher.disconnect();
   }, [root]);
@@ -118,6 +113,7 @@ export function BriefStory({ company, root }) {
         {company.eyebrow && <span>{company.eyebrow}</span>}
         <h2>{company.headline}</h2>
         <Paragraphs text={company.intro} />
+        <Site company={company} />
         {blocks.length > 0 && (
           <span className="cb-scroll" aria-hidden="true">
             <ArrowDown size={16} /> Scroll to explore
@@ -128,7 +124,10 @@ export function BriefStory({ company, root }) {
         if (block.kind !== "quote" && (block.title || block.text)) number += 1;
         return <Block key={block.id} block={block} number={number} root={root} />;
       })}
-      <footer className="cb-end">See you soon.</footer>
+      <footer className="cb-end">
+        See you soon.
+        <Site company={company} />
+      </footer>
     </article>
   );
 }

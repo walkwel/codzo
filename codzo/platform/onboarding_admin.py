@@ -1,6 +1,6 @@
 """Onboarding for the HR team: choose candidates, send their links, follow and review their
 forms, answer questions, download everything, and customise the form, the emails, the ending
-page, the company brief and the options. Administrators only."""
+page, the company brief, the joining day and the options. Administrators only."""
 from __future__ import annotations
 
 from typing import Any, Literal
@@ -446,7 +446,7 @@ def _part_view(db, key: str) -> dict:
             "updated_at": row.updated_at if row else None, "updated_by": _actor_name(db, row.updated_by) if row else ""}
 
 
-PART = Literal["form", "email", "finish", "company", "options"]
+PART = Literal["form", "email", "finish", "company", "day", "options"]
 
 
 @router.get("/config")
@@ -474,7 +474,7 @@ def save_part(request: Request, key: PART, body: PartBody, actor=Depends(require
             row.value, row.version, row.updated_by, row.updated_at = value, row.version + 1, actor, now()
             audit(db, actor, "onboarding.config", key, {"form": "Changed the joining form", "email": "Changed the onboarding emails",
                                                         "finish": "Changed the ending page", "company": "Changed the company brief",
-                                                        "options": "Changed the onboarding options"}[key])
+                                                        "day": "Changed the joining day", "options": "Changed the onboarding options"}[key])
             db.flush()
             filling = db.scalar(select(func.count()).select_from(OnboardingPerson).where(OnboardingPerson.status.in_(("in_progress", "changes")))) or 0
             return {**_part_view(db, key), "filling": filling}

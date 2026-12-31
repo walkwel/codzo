@@ -1,9 +1,9 @@
 // The onboarding page's own requests. It has a separate sign-in (a cookie only these paths
 // receive), so a refusal here never touches an assessment or administrator session.
-import { ApiError } from "../api";
+import { ApiError } from "../api.js";
 
 const BASE = "/api/platform/onboarding";
-const UNREACHABLE = "Couldn't reach the server. Check your connection; we'll keep trying.";
+const UNREACHABLE = "Couldn't reach the server. Check your connection and try again.";
 
 const failure = (status, body) => {
   const detail = body?.detail;
@@ -28,8 +28,10 @@ export async function request(path, { method = "GET", body, keepalive = false } 
   } catch {
     throw new ApiError(UNREACHABLE, 0);
   }
-  const answer = await response.json().catch(() => ({}));
+  const answer = await response.json().catch(() => null);
   if (!response.ok) throw failure(response.status, answer);
+  // Every reply has a body. One without was cut off on its way, which is as good as no reply.
+  if (!answer) throw new ApiError(UNREACHABLE, 0);
   return answer;
 }
 
