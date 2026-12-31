@@ -5,8 +5,11 @@ The router gathers what the PDF shows with :func:`collect` inside its database s
 closes the session and lays the file out with :func:`build_pdf` (no database access while the
 CPU works). Each API process builds one PDF at a time (:func:`one_at_a_time`).
 
-Only submitted answers are shown: each problem's latest code and latest written approach, the
-two that are evaluated. Hidden test details are never included, only how many tests passed.
+Each problem shows its submitted answers: its latest code and latest written approach, the two
+that are evaluated. Where a kind of answer was never submitted, the work the candidate saved
+instead (the editor's saved code and the problem's last run, or a saved written approach) is
+printed, marked "Not submitted · not marked"; it never changes any marks. Hidden test details are
+never included, only how many tests passed.
 """
 from __future__ import annotations
 
@@ -37,7 +40,7 @@ from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Flowable, Frame,
 from sqlalchemy import select
 from sqlalchemy.orm import load_only
 
-from .database import Submission, now
+from .database import Draft, Submission, now
 
 # Plain compressed streams, not ASCII85 text: smaller files, made faster. (Only this module uses ReportLab.)
 rl_config.useA85 = 0
@@ -253,7 +256,7 @@ def collect(db, assessment, shown: list[dict], everyone: list[dict], candidates:
     assessment's reports (for the rank and "showing N of M"); ``candidates``: Candidate rows by id."""
     from .aptitude import aptitude_config, snapshot_map, split_technical, time_summaries
     from .attempts import time_used
-    from .router import bounded_score, coding_enabled, coding_entries, solution_state
+    from .router import bounded_score, coding_enabled, coding_entries, saved_work, solution_state
 
     coding = coding_enabled(assessment)
     aptitude = bool(aptitude_config(assessment).get("enabled"))
@@ -296,6 +299,18 @@ def collect(db, assessment, shown: list[dict], everyone: list[dict], candidates:
                  .order_by(Submission.created_at.desc(), Submission.id.desc()).options(load_only(*ANSWER_FIELDS)))
         for row in db.scalars(query):
             latest.setdefault((row.candidate_id, row.problem_id), row)
+    # Work saved but never submitted (printed, never marked): the saved drafts and each problem's last run.
+    drafts: dict[str, list] = {}
+    last_runs: dict[tuple, Submission] = {}
+    shown_ids = sorted(report["id"] for report in shown) if coding else []
+    for start in range(0, len(shown_ids), 500):
+        chunk = shown_ids[start:start + 500]
+        for draft in db.scalars(select(Draft).where(Draft.candidate_id.in_(chunk))):
+            drafts.setdefault(draft.candidate_id, []).append(draft)
+        query = (select(Submission).where(Submission.candidate_id.in_(chunk), Submission.kind == "code", Submission.mode == "run")
+                 .order_by(Submission.created_at.desc(), Submission.id.desc()).options(load_only(*ANSWER_FIELDS)))
+        for row in db.scalars(query):
+            last_runs.setdefault((row.candidate_id, row.problem_id), row)
 
     def answer(row, percent, points):
         if row is None:
@@ -366,7 +381,9 @@ def collect(db, assessment, shown: list[dict], everyone: list[dict], candidates:
             items.append({"number": number_, "problem_id": pid, "title": problems[pid]["title"], "points": points,
                           "percent": best, "earned": round(points * best / 100, 2),
                           "code": answer(code_row, report["code_problem_scores"].get(pid), points),
-                          "written": answer(written_row, report["written_problem_scores"].get(pid), points)})
+                          "written": answer(written_row, report["written_problem_scores"].get(pid), points),
+                          "saved": saved_work(assessment, pid, drafts.get(report["id"], []), last_runs.get((report["id"], pid)),
+                                              code_submitted=code_row is not None, written_submitted=written_row is not None)})
         status = report["status"]
         people.append({
             "key": f"c{len(people) + 1}", "name": report["name"] or "", "roll_number": report["roll_number"] or "",
@@ -1019,6 +1036,72 @@ def written_paragraph(text: str, s) -> list:
     return [Paragraph(body, s["written"]), *note]
 
 
+NOT_SUBMITTED = f"<font color='{GOLD}'><b>Not submitted · not marked</b></font>"
+
+
+def language_label(language: str) -> str:
+    return esc(LANGUAGE_LABELS.get(language, language))
+
+
+def run_result(run) -> tuple[str, str]:
+    """A run's result as (text, colour). A run checks the examples only."""
+    if run["status"] in ("queued", "running"):
+        return "Run still being evaluated", GOLD
+    if run["status"] != "completed" or run["verdict"] == "INTERNAL_ERROR":
+        return "Run could not be evaluated", ROSE
+    # Non-breaking spaces: the phrase stays on one line.
+    examples = f"examples {run['passed'] or 0} / {run['total'] or 0} passed".replace(" ", " ")
+    if run["verdict"] in (None, "ACCEPTED", "WRONG_ANSWER"):
+        return examples.capitalize(), EMERALD if run["verdict"] == "ACCEPTED" else GOLD
+    return f"{esc(VERDICT_LABELS.get(run['verdict'], str(run['verdict']).replace('_', ' ').capitalize()))} · {examples}", ROSE
+
+
+def saved_code_story(saved, s) -> list:
+    """Code the candidate saved but never submitted (see router.saved_work): each language's saved code,
+    then the code at the problem's last run when it differs from all of them."""
+    if not saved:
+        return []
+    story, run = [], saved["last_run"]
+    for index, entry in enumerate(saved["code"]):
+        relation = entry["run"]
+        if relation == "not_run":
+            status = "<b>Not run</b>"
+        elif relation == "ran":
+            text, colour = run_result(run)
+            status = f"last run {esc(when(run['ran_at']))}: <font color='{colour}'><b>{text}</b></font>"
+        elif relation == "edited":
+            status = "<b>Edited after the last run</b>"
+        elif relation == "differs":
+            status = "<b>Different from the code at the last run</b>"
+        else:
+            status = f"the last run was in {language_label(run['language'])}"
+        parts = [f"<font color='{INDIGO_DARK}'><b>{'LATEST SAVED CODE' if index == 0 else 'SAVED CODE'}</b></font>",
+                 NOT_SUBMITTED, language_label(entry["language"]), status]
+        if entry["starter"]:
+            parts.append("same as the starter code")
+        parts.append("saved " + esc(when(entry["saved_at"])))
+        story += [Paragraph("  ·  ".join(parts), s["meta"]), CodeBlock.of(entry["code"], entry["language"])]
+    if run and not run["matches_saved"]:
+        text, colour = run_result(run)
+        parts = [f"<font color='{INDIGO_DARK}'><b>CODE AT LAST RUN</b></font>", NOT_SUBMITTED, language_label(run["language"]),
+                 f"<font color='{colour}'><b>{text}</b></font>"]
+        if run["starter"]:
+            parts.append("same as the starter code")
+        parts.append("ran " + esc(when(run["ran_at"])))
+        story += [Paragraph("  ·  ".join(parts), s["meta"]), CodeBlock.of(run["code"], run["language"])]
+    return story
+
+
+def saved_written_story(saved, s) -> list:
+    """A written approach the candidate saved but never submitted."""
+    if not saved or not saved["written"]:
+        return []
+    written = saved["written"]
+    meta = "  ·  ".join([f"<font color='{INDIGO_DARK}'><b>SAVED WRITTEN APPROACH</b></font>", NOT_SUBMITTED,
+                         "saved " + esc(when(written["saved_at"]))])
+    return [Paragraph(meta, s["meta"]), *written_paragraph(written["text"], s)]
+
+
 def _count(n: int, noun: str) -> str:
     return f"{n} {noun}" + ("" if n == 1 else "s")
 
@@ -1103,14 +1186,20 @@ def candidate_story(data, person, s, first: bool, found: dict) -> list:
                                   ("VALIGN", (0, 0), (-1, -1), "BOTTOM"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
                                   ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
         story += [CondPageBreak(45 * mm), Spacer(1, 2 * mm), head]
+        saved = item.get("saved")
         if not (item["code"] or item["written"]):
             story.append(Paragraph("No answer submitted for this problem.", s["note"]))
+            story += saved_code_story(saved, s) + saved_written_story(saved, s)
             continue
         if item["code"]:
             story.append(Paragraph(answer_meta("code", item["code"], item["points"]), s["meta"]))
             if flag := same_line(item["code"], "code", s):
                 story.append(flag)
             story.append(CodeBlock.of(item["code"]["text"], item["code"]["language"], item["code"].get("lines")))
+        else:
+            story += saved_code_story(saved, s)
+        if not item["written"]:
+            story += saved_written_story(saved, s)
         if item["written"]:
             story.append(Paragraph(answer_meta("written", item["written"], item["points"]), s["meta"]))
             if flag := same_line(item["written"], "written", s):

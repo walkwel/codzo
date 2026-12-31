@@ -1697,6 +1697,53 @@ def solution_state(row) -> str:
     return row.status
 
 
+def _same_text(first, second) -> bool:
+    """Equal apart from line endings and surrounding blank space."""
+    return (first or "").replace("\r\n", "\n").strip() == (second or "").replace("\r\n", "\n").strip()
+
+
+def saved_work(assessment, problem_id, drafts, last_run, *, code_submitted, written_submitted):
+    """What a candidate saved for one problem but never submitted, for administrators to read. It is
+    never marked, and each kind appears only when that kind has no submitted answer.
+
+    ``code``: the saved code of each language (newest first), each with ``run``, how it relates to the
+    problem's last run: ``not_run`` (the problem was never run), ``ran`` (this exact code), ``edited``
+    (changed after that run), ``differs`` (saved before it, different) or ``other_language``. Only a
+    problem's latest run is kept, so earlier runs can't be told apart. ``last_run``: that run, with
+    ``matches_saved`` when its code is one of the saved ones (then it is shown once). ``written``: the
+    saved written approach. ``starter`` marks code that is still the problem's starter code. Blank drafts
+    are left out; None when nothing is left."""
+    starters = (((assessment.snapshots or {}).get(problem_id) or {}).get("detail") or {}).get("starter_code") or {}
+    code, run, written = [], None, None
+    if not code_submitted:
+        if last_run is not None:
+            result = last_run.result or {}
+            run = {"language": last_run.language, "code": last_run.code or "", "ran_at": last_run.created_at,
+                   "status": last_run.status, "verdict": result.get("verdict"), "passed": result.get("passed"),
+                   "total": result.get("total"), "starter": _same_text(last_run.code, starters.get(last_run.language)),
+                   "matches_saved": False}
+        for draft in sorted(drafts, key=lambda d: d.updated_at or 0, reverse=True):
+            if draft.problem_id != problem_id or draft.language == "written" or not (draft.code or "").strip():
+                continue
+            if run is None:
+                relation = "not_run"
+            elif run["language"] != draft.language:
+                relation = "other_language"
+            elif _same_text(run["code"], draft.code):
+                relation, run["matches_saved"] = "ran", True
+            else:
+                relation = "edited" if (draft.updated_at or 0) >= (run["ran_at"] or 0) else "differs"
+            code.append({"language": draft.language, "code": draft.code, "saved_at": draft.updated_at,
+                         "starter": _same_text(draft.code, starters.get(draft.language)), "run": relation})
+    if not written_submitted and assessment.allow_written:
+        draft = next((d for d in drafts if d.problem_id == problem_id and d.language == "written" and (d.code or "").strip()), None)
+        if draft is not None:
+            written = {"text": draft.code, "saved_at": draft.updated_at}
+    if not (code or run or written):
+        return None
+    return {"code": code, "last_run": run, "written": written}
+
+
 def latest_solutions(db, candidate, assessment, report, rows, drafts):
     """One entry per assigned problem with its latest code and its latest written approach (``code``
     and ``written``, both evaluated). The problem's ``score`` is the higher of the two; ``submission``
@@ -1722,6 +1769,11 @@ def latest_solutions(db, candidate, assessment, report, rows, drafts):
             row = next((r for r in rows if r.problem_id == pid and r.mode == "submit" and r.kind == "code"), None)
             code_row, written_row = row, None
         score = bounded_score(report["problem_scores"].get(pid)) if row else 0
+        # Rows are newest first, so this is the problem's last run (only the latest is kept).
+        last_run = next((r for r in rows if r.problem_id == pid and r.mode == "run" and r.kind == "code"), None)
+        saved = saved_work(assessment, pid, drafts, last_run,
+                           code_submitted=code_row is not None or (row is not None and row.kind == "code"),
+                           written_submitted=written_row is not None or (row is not None and row.kind == "written"))
 
         def part(answer, marks):
             if answer is None:
@@ -1735,7 +1787,7 @@ def latest_solutions(db, candidate, assessment, report, rows, drafts):
                           "submission": submission_dict(row, include_code=True, selected=True) if row else None,
                           "code": part(code_row, report["code_problem_scores"].get(pid)),
                           "written": part(written_row, report["written_problem_scores"].get(pid)),
-                          "draft_languages": sorted(worked.get(pid, ()))})
+                          "draft_languages": sorted(worked.get(pid, ())), "saved_work": saved})
     return solutions
 
 

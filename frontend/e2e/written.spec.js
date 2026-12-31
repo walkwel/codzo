@@ -623,7 +623,11 @@ test("written approaches preserve code, wait for finish, receive strict protocol
     await expect(answerRows.nth(1)).toContainText("AI graded · review needed");
     await expect(answerRows.nth(1).locator(".latest-solution-answer-score")).toContainText("55.3");
     await snapshot(admin, testInfo, "written-both-answers-card");
-    await expect(dialog.locator(".latest-solution").filter({ hasText: "Valid Parentheses" })).toContainText("No submission");
+    const unanswered = dialog.locator(".latest-solution").filter({ hasText: "Valid Parentheses" });
+    await expect(unanswered).toContainText("No submission");
+    // Its saved written draft is shown for review, unmarked; the submitted answers are unchanged.
+    await expect(unanswered.locator(".saved-work-detail", { hasText: "Saved written approach" })).toHaveCount(1);
+    await expect(unanswered.locator(".saved-work-note")).toContainText("Not submitted · not marked.");
     await expect(dialog.locator(".written-submission-detail")).toHaveCount(1);
     let selectedDetail = twoSum.locator(".written-submission-detail");
     await selectedDetail.locator(":scope > summary").click();

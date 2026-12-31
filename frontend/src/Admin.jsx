@@ -2542,6 +2542,7 @@ function LatestSolution({ index, solution, candidate, problem, onUpdated, allowW
             key={kind}
             kind={kind}
             answer={solution[kind]}
+            saved={solution.saved_work}
             points={solution.points}
             candidate={candidate}
             problem={problem}
@@ -2553,6 +2554,7 @@ function LatestSolution({ index, solution, candidate, problem, onUpdated, allowW
           bare
           kind={written ? "written" : "code"}
           answer={s ? solution : null}
+          saved={s ? null : solution.saved_work}
           points={solution.points}
           candidate={candidate}
           problem={problem}
@@ -2565,7 +2567,7 @@ function LatestSolution({ index, solution, candidate, problem, onUpdated, allowW
 
 // One evaluated answer of a problem, its code or its written approach, with its
 // own status, marks and actions. ``bare`` leaves out the row heading.
-function SolutionAnswer({ kind, answer, points, candidate, problem, onUpdated, bare = false }) {
+function SolutionAnswer({ kind, answer, saved, points, candidate, problem, onUpdated, bare = false }) {
   const s = answer?.submission;
   const state = answer?.state || "none";
   const [busy, setBusy] = useState(false),
@@ -2603,6 +2605,7 @@ function SolutionAnswer({ kind, answer, points, candidate, problem, onUpdated, b
       <Alert>{error}</Alert>
       <Alert success>{success}</Alert>
       {s && <SubmissionDetail submission={s} candidate={candidate} problem={problem} onUpdated={onUpdated} latest />}
+      {!s && <SavedWork kind={kind} saved={saved} />}
     </>
   );
   if (bare) return body;
@@ -2625,6 +2628,115 @@ function SolutionAnswer({ kind, answer, points, candidate, problem, onUpdated, b
         </span>
       </div>
       {body}
+    </div>
+  );
+}
+
+// A run's result as [badge tone, text]. A run checks the examples only and never counts.
+const runResult = (run) => {
+  if (["queued", "running"].includes(run.status)) return ["purple", "Run still evaluating"];
+  if (run.status !== "completed" || run.verdict === "INTERNAL_ERROR") return ["rose", "Run could not be evaluated"];
+  const examples = `examples ${run.passed ?? 0} / ${run.total ?? 0} passed`;
+  if (!run.verdict || run.verdict === "ACCEPTED" || run.verdict === "WRONG_ANSWER")
+    return [run.verdict === "ACCEPTED" ? "green" : "amber", examples[0].toUpperCase() + examples.slice(1)];
+  const verdict = run.verdict.replaceAll("_", " ").toLowerCase();
+  return ["rose", `${verdict[0].toUpperCase() + verdict.slice(1)} · ${examples}`];
+};
+
+// Work the candidate saved but never submitted (only where this kind of answer has no
+// submission): each language's saved code with how it relates to the problem's last run,
+// the code at that run when it differs, or a saved written approach. Never marked.
+function SavedWork({ kind, saved }) {
+  if (!saved) return null;
+  const code = kind === "code" ? saved.code || [] : [];
+  const run = kind === "code" ? saved.last_run : null;
+  const written = kind === "written" ? saved.written : null;
+  const runShown = run && !run.matches_saved;
+  if (!code.length && !runShown && !written) return null;
+  const at = (value) => `${date(value)}, ${time(value)}`;
+  const lang = (value) => langNames[value] || value;
+  const starter = (entry) => (entry.starter ? " It is still the problem's starter code." : "");
+  return (
+    <div className="saved-work">
+      <p className="saved-work-note">
+        <AlertTriangle size={15} />
+        <span>
+          <b>Not submitted · not marked.</b> {kind === "written" ? "The written approach" : "The code"} the candidate saved,
+          shown for review only.
+        </span>
+      </p>
+      {code.map((entry, i) => {
+        const [tone, label] =
+          entry.run === "not_run"
+            ? ["gray", "Not run"]
+            : entry.run === "ran"
+              ? runResult(run)
+              : entry.run === "edited"
+                ? ["amber", "Edited after the last run"]
+                : entry.run === "differs"
+                  ? ["gray", "Differs from the last run"]
+                  : ["gray", `Last run in ${lang(run.language)}`];
+        const detail =
+          entry.run === "not_run"
+            ? "This problem's code was never run."
+            : entry.run === "ran"
+              ? `This exact code was last run on ${at(run.ran_at)}: ${runResult(run)[1].toLowerCase()} (example tests only).`
+              : entry.run === "edited"
+                ? `Changed after the last run on ${at(run.ran_at)}; the code at that run is shown below.`
+                : entry.run === "differs"
+                  ? `Different from the code at the last run on ${at(run.ran_at)}, shown below.`
+                  : `The problem was last run in ${lang(run.language)} on ${at(run.ran_at)}.`;
+        return (
+          <details className="submission-detail saved-work-detail" key={entry.language}>
+            <summary>
+              <FileCode2 size={17} />
+              <b>{i === 0 ? "Latest saved code" : "Saved code"}</b>
+              <span>
+                {lang(entry.language)} · saved {at(entry.saved_at)}
+              </span>
+              <Badge tone={tone}>{label}</Badge>
+            </summary>
+            <div>
+              <p className="muted">
+                {detail}
+                {starter(entry)}
+              </p>
+              <pre>{entry.code}</pre>
+            </div>
+          </details>
+        );
+      })}
+      {runShown && (
+        <details className="submission-detail saved-work-detail">
+          <summary>
+            <FileCode2 size={17} />
+            <b>Code at last run</b>
+            <span>
+              {lang(run.language)} · ran {at(run.ran_at)}
+            </span>
+            <Badge tone={runResult(run)[0]}>{runResult(run)[1]}</Badge>
+          </summary>
+          <div>
+            <p className="muted">
+              Run checks the example tests only; it never counts.{starter(run)}
+            </p>
+            <pre>{run.code}</pre>
+          </div>
+        </details>
+      )}
+      {written && (
+        <details className="submission-detail saved-work-detail">
+          <summary>
+            <FileText size={17} />
+            <b>Saved written approach</b>
+            <span>saved {at(written.saved_at)}</span>
+            <Badge tone="gray">Not submitted</Badge>
+          </summary>
+          <div>
+            <pre className="written-response-text">{written.text}</pre>
+          </div>
+        </details>
+      )}
     </div>
   );
 }

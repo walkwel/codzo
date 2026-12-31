@@ -223,6 +223,49 @@ def test_the_same_code_or_written_approach_is_marked_on_each_candidate(written):
     assert "1 group with the same code" in summary and "1 group with the same written approach" in summary
 
 
+def test_work_saved_but_never_submitted_is_printed_and_not_marked(written):
+    platform, _ = written
+    value = written_assessment(written)
+
+    def save_draft(client, code, language="python"):
+        response = client.put(PREFIX + "/candidate/problems/two-sum/draft", json={"language": language, "code": code})
+        assert response.status_code == 200, response.text
+
+    ran, _, _ = join(platform, value, roll="U001", name="Only Ran")
+    run_id = submit(ran, "sample-run-0001", mode="run", code=SOLUTION).json()["id"]
+    with platform.db.sessions.begin() as db:
+        row = db.get(Submission, run_id)
+        row.status, row.result = "completed", {"verdict": "WRONG_ANSWER", "passed": 2, "total": 3, "score": 0}
+    save_draft(ran, SOLUTION)
+    ran.post(PREFIX + "/candidate/finalize")
+    typed, _, _ = join(platform, value, roll="U002", name="Never Ran")
+    save_draft(typed, OTHER_SOLUTION)
+    save_draft(typed, "Brute force over every pair of indices.", language="written")
+    changed, _, _ = join(platform, value, roll="U003", name="Ran Then Changed")
+    submit(changed, "sample-run-0001", mode="run", code=OTHER_SOLUTION)
+    save_draft(changed, SOLUTION_REFORMATTED)
+    submitted, _, _ = join(platform, value, roll="U004", name="Submitted")
+    complete_code(platform, submit(submitted, "request-0001", code=SOLUTION).json()["id"], 100)
+    save_draft(submitted, OTHER_SOLUTION)  # changed after submitting: not printed
+
+    pages = candidate_pages(download(platform, value["id"], name="saved-work"))
+    only_ran = pages["U001"]
+    assert "No answer submitted for this problem." in only_ran
+    assert "LATEST SAVED CODE" in only_ran and flat("Not submitted · not marked") in flat(only_ran)
+    assert flat("Examples 2 / 3 passed") in flat(only_ran) and "seen[target-value],index" in flat(only_ran)
+    assert "CODE AT LAST RUN" not in only_ran  # the same code, printed once
+    assert "Counts 0 / 100" in only_ran and "Same code as" not in only_ran
+    never_ran = pages["U002"]
+    assert flat("Not run") in flat(never_ran) and "nums[i]+nums[j]==target" in flat(never_ran)
+    assert "SAVED WRITTEN APPROACH" in never_ran and flat("Brute force over every pair of indices.") in flat(never_ran)
+    then_changed = pages["U003"]
+    assert flat("Edited after the last run") in flat(then_changed) and "CODE AT LAST RUN" in then_changed
+    assert "seen[target-value],index" in flat(then_changed) and "nums[i]+nums[j]==target" in flat(then_changed)
+    assert flat("Run still being evaluated") in flat(then_changed)
+    done = pages["U004"]
+    assert "SAVED CODE" not in done and "Not submitted" not in done and "nums[i]+nums[j]==target" not in flat(done)
+
+
 def test_odd_text_long_code_and_filters_never_break_the_file(written):
     platform, _ = written
     value = written_assessment(written)
